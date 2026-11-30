@@ -8,7 +8,8 @@ sequence, so the order is readable in one place, as ``run_pipeline`` is for
 What may fail without stopping the run is what the ADR treats as evidence
 rather than as the answer: one view failing to localize (it is reported and
 not emitted), and one group's tie points failing to triangulate (it
-contributes none).
+contributes none). A view that fails only because the overhead gave it no
+prior is tried once more from its matched neighbors' poses first.
 Everything else stops the run.
 """
 import json
@@ -56,6 +57,7 @@ class Options(NamedTuple):
     vignette_mask: bool = False     # vote a vignette mask per lens setup
     threads: Optional[int] = None
     jobs: int = 1                   # views localized or textured at once
+    neighbor_priors: bool = True   # no overhead prior: try matched neighbors
     skip_texture: bool = False
     combined_texture: bool = False  # also one mesh textured from every view
 
@@ -92,7 +94,13 @@ def run(plate: PlateInputs, strategy: Strategy, output: Path,
     localized = localize_views(plate, reference, position_map, camera, masks,
                                output, opts, meta, meta_path)
 
-    split, tie_scenes = reconstruct_groups(imported, localized, output, opts)
+    pairs = match_set(imported, output, opts)
+    if opts.neighbor_priors:
+        localized = localize_from_neighbors(plate, reference, camera, masks,
+                                             pairs, localized, output, opts,
+                                             meta, meta_path)
+
+    split, tie_scenes = reconstruct_groups(imported, localized, pairs, output)
     meta['groups'] = {'groups': [list(g) for g in split.groups],
                       'singletons': list(split.singletons),
                       'solved': [str(s) for s in tie_scenes]}
@@ -412,16 +420,12 @@ def camera_file_from_scene(sfm_json: Path) -> str:
 TIE_TRIANGULATION_PX = 16.0
 
 
-def reconstruct_groups(imported: Path, localized: Sequence[str],
-                       output: Path, opts: Options
-                       ) -> Tuple[groups_mod.Groups, List[Path]]:
-    """Describe and match the hand-held set, split it into groups, and
-    triangulate each group's tie points.
+def match_set(imported: Path, output: Path,
+              opts: Options) -> List[Tuple[str, str]]:
+    """Describe and match the hand-held set; return the pairs that survived
+    geometric filtering, as image *stems*.
 
-    Returns the groups, as image *stems*, and the triangulations that
-    succeeded -- the tie scenes. A group that does not triangulate is dropped
-    from the ties and the run goes on: ties are evidence, and every view is
-    already anchored to the mesh on its own (Decision 5).
+    Reused while the imported scene is unchanged.
     """
     matches_dir = layout.matches_dir(output)
     made = (layout.filtered_matches(output), layout.surviving_pairs(output))
@@ -439,12 +443,30 @@ def reconstruct_groups(imported: Path, localized: Sequence[str],
                                  output=layout.filtered_matches(output),
                                  output_pairs=layout.surviving_pairs(output))
         manifest.record_artifact(record, inputs)
+    stem_of = {i: Path(name).stem
+               for i, name in _view_files(imported).items()}
+    return [(stem_of[a], stem_of[b])
+            for a, b in groups_mod.read_pairs(layout.surviving_pairs(output))]
 
+
+def reconstruct_groups(imported: Path, localized: Sequence[str],
+                       pairs: Sequence[Tuple[str, str]], output: Path
+                       ) -> Tuple[groups_mod.Groups, List[Path]]:
+    """Split the matched set into groups, and triangulate each group's tie
+    points.
+
+    ``pairs`` are :func:`match_set`'s. Returns the groups, as image *stems*,
+    and the triangulations that succeeded -- the tie scenes. A group that does
+    not triangulate is dropped from the ties and the run goes on: ties are
+    evidence, and every localized view is already anchored to the mesh on its
+    own (Decision 5). Only a localized view has a pose to triangulate from, so
+    a view that never localized is in its group but in none of its ties.
+    """
     files = _view_files(imported)
     stem_of = {i: Path(name).stem for i, name in files.items()}
-    id_pairs = groups_mod.read_pairs(layout.surviving_pairs(output))
-    split = groups_mod.split([stem_of[i] for i in sorted(files)],
-                             [(stem_of[a], stem_of[b]) for a, b in id_pairs])
+    id_of = {stem: i for i, stem in stem_of.items()}
+    id_pairs = [(id_of[a], id_of[b]) for a, b in pairs]
+    split = groups_mod.split([stem_of[i] for i in sorted(files)], list(pairs))
     logger.info(f'{len(files)} views: {len(split.groups)} groups '
                 f'({", ".join(str(len(g)) for g in split.groups) or "none"}), '
                 f'{len(split.singletons)} singletons')
@@ -654,23 +676,68 @@ def localize_views(plate: PlateInputs, reference: Path, position_map: Path,
 
     A view's mask is one of its inputs: no feature is taken under it, so a
     changed mask is a changed localization.
+
+    A view :func:`localize_from_neighbors` localized is current against its
+    neighbors' calibrations rather than the overhead, and only while none of
+    those neighbors is localized again here. Otherwise it goes back through
+    the overhead like any other view, and the neighbor phase picks it up
+    again if that still fails.
     """
-    done = set()
-    todo = {}
-    for image in plate.images:
-        stem = image.stem
-        mask = masks.get(stem)
+    def overhead_inputs(image: Path, mask: Optional[Path]) -> Dict:
         inputs = {'image': manifest.fingerprint(image),
                   'reference': manifest.fingerprint(reference),
                   'position_map': manifest.fingerprint(position_map),
                   'camera': manifest.fingerprint(camera)}
         if mask is not None:
             inputs['mask'] = manifest.fingerprint(mask)
-        reason = manifest.stale_reason(meta['views'].get(stem), inputs)
+        return inputs
+
+    done = set()
+    todo = {}
+    seeded = {}
+    for image in plate.images:
+        stem = image.stem
+        mask = masks.get(stem)
+        record = meta['views'].get(stem)
+        neighbors = (record or {}).get('prior_from')
+        if neighbors:
+            try:
+                reason = manifest.stale_reason(record, _neighbor_inputs(
+                    image, reference, camera, mask, neighbors, output))
+            except OSError:  # a neighbor's calibration is gone
+                reason = 'a neighbor it was localized from has no calibration'
+            if reason is None:
+                seeded[stem] = neighbors
+                done.add(stem)
+                continue
+        inputs = overhead_inputs(image, mask)
+        reason = manifest.stale_reason(None if neighbors else record, inputs)
         if reason is None:
             logger.info(f'{stem}: current, skipping')
             done.add(stem)
             continue
+        if neighbors:
+            reason = f'its neighbors\' poses changed ({reason})'
+        todo[stem] = (image, mask, inputs, reason)
+    # To a fixed point: a view placed from one placed from a view being
+    # localized again is as stale as that one.
+    requeued = True
+    while requeued:
+        requeued = False
+        for stem, neighbors in list(seeded.items()):
+            if not set(neighbors) & set(todo):
+                continue
+            requeued = True
+            del seeded[stem]
+            done.discard(stem)
+            image = next(i for i in plate.images if i.stem == stem)
+            mask = masks.get(stem)
+            todo[stem] = (image, mask, overhead_inputs(image, mask),
+                          'a neighbor it was localized from is being '
+                          'localized again')
+    for stem in seeded:
+        logger.info(f'{stem}: current (from its neighbors\' poses), skipping')
+    for stem, (image, mask, inputs, reason) in list(todo.items()):
         logger.info(f'{stem}: localizing ({reason})')
         layout.view_dir(output, stem).mkdir(parents=True, exist_ok=True)
         meta['views'][stem] = {'inputs': inputs, 'status': 'running'}
@@ -711,6 +778,8 @@ def localize_views(plate: PlateInputs, reference: Path, position_map: Path,
             record['status'] = 'failed'
             record['error'] = str(error)
             logger.error(f'{stem}: {error} -- see {layout.view_log(output, stem)}')
+        # Not the last word when it found no prior: localize_from_neighbors
+        # may still place it.
         else:  # KeyboardInterrupt and the like: stop the run
             raise error
         manifest.write(meta_path, meta)
@@ -722,6 +791,131 @@ def localize_views(plate: PlateInputs, reference: Path, position_map: Path,
                for stem, (image, mask) in todo.items()},
               opts.jobs, finished)
     return _in_plate_order(stems, done)
+
+
+def _neighbor_inputs(image: Path, reference: Path, camera: Path,
+                      mask: Optional[Path], neighbors: Sequence[str],
+                      output: Path) -> Dict:
+    """What a view localized from its neighbors' poses is current against:
+    the overhead is not among them, each neighbor's calibration is."""
+    inputs = {'image': manifest.fingerprint(image),
+              'reference': manifest.fingerprint(reference),
+              'camera': manifest.fingerprint(camera)}
+    if mask is not None:
+        inputs['mask'] = manifest.fingerprint(mask)
+    for n in neighbors:
+        inputs[f'prior:{n}'] = manifest.fingerprint(
+            layout.view_calibration(output, n))
+    return inputs
+
+
+def _found_no_prior(output: Path, stem: str) -> bool:
+    """Whether ``stem``'s last localization failed for want of a prior, and
+    so might succeed from somewhere else. Any other failure -- no
+    correspondences at the prior, a solve that failed, a crash before the
+    report -- would fail the same way from a neighbor's pose."""
+    try:
+        report = json.loads(layout.view_report(output, stem).read_text())
+    except (OSError, ValueError):
+        return False
+    return report.get('status') == 'no-prior'
+
+
+def localize_from_neighbors(plate: PlateInputs, reference: Path,
+                             camera: Path, masks: Dict[str, Path],
+                             pairs: Sequence[Tuple[str, str]],
+                             localized: Sequence[str], output: Path,
+                             opts: Options, meta: Dict,
+                             meta_path: Path) -> List[str]:
+    """Localize each view the overhead gave no prior from the poses of the
+    localized views it matched instead (ADR 0013 Decision 2).
+
+    The overhead is a whole-plate image at a coarser scale, and a view of a
+    low-texture patch can fail to match it while still matching its
+    neighbors -- on PHerc118 Cr04, x04y02 had 4-5 consistent matches against
+    the overhead at every scale and a surviving pair with five neighbors.
+    A neighbor that matched it overlaps it, so the mesh rendered at the
+    neighbor's mesh-only pose is a reference the view can be matched
+    against; the binary tries every neighbor and keeps the best resection,
+    then refines exactly as from an overhead prior. What it emits is an
+    ordinary mesh-anchored calibration, so the view enters the groups, the
+    adjustment and QA like any other.
+
+    Repeats while it makes progress, so a view whose only matched neighbors
+    were themselves placed this way is reached too. A view is retried only
+    when it has neighbors it was not yet tried with. Returns every localized
+    stem, in the plate's order.
+    """
+    stems = [image.stem for image in plate.images]
+    image_of = {image.stem: image for image in plate.images}
+    localized = set(localized)
+    tried: Dict[str, frozenset] = {}
+    threads = _threads_per_job(opts)
+    while True:
+        near = groups_mod.neighbors(
+            pairs, [s for s in stems if s in localized])
+        todo = {}
+        for stem in stems:
+            neighbors = near.get(stem)
+            if (stem in localized or not neighbors
+                    or tried.get(stem) == frozenset(neighbors)
+                    or not _found_no_prior(output, stem)):
+                continue
+            todo[stem] = neighbors
+        if not todo:
+            break
+        for stem, neighbors in todo.items():
+            tried[stem] = frozenset(neighbors)
+            logger.info(f'{stem}: no prior from the overhead; localizing from '
+                        f'the poses of {len(neighbors)} matched neighbors '
+                        f'({", ".join(neighbors)})')
+            meta['views'][stem] = {
+                'inputs': _neighbor_inputs(image_of[stem], reference, camera,
+                                            masks.get(stem), neighbors,
+                                            output),
+                'status': 'running', 'prior_from': list(neighbors)}
+        manifest.write(meta_path, meta)
+
+        def localize(stem: str) -> None:
+            tools.localize_view(
+                image_of[stem], reference,
+                prior_calibrations=[layout.view_calibration(output, n)
+                                    for n in todo[stem]],
+                camera=camera,
+                output_calibration=layout.view_calibration(output, stem),
+                output_correspondences=layout.view_correspondences(output,
+                                                                   stem),
+                report=layout.view_report(output, stem),
+                mask=masks.get(stem),
+                output_camera=layout.view_camera(output, stem),
+                qa_render=layout.view_qa_render(output, stem),
+                threads=threads,
+                log=layout.view_log(output, stem))
+
+        def finished(stem: str, error: Optional[BaseException]) -> None:
+            record = meta['views'][stem]
+            if error is None:
+                record['status'] = 'done'
+                localized.add(stem)
+                logger.info(f'{stem}: localized from its neighbors\' poses')
+            elif isinstance(error, Exception):
+                record['status'] = 'failed'
+                record['error'] = str(error)
+                logger.error(f'{stem}: not localized from its neighbors\' '
+                             f'poses either: {error} -- see '
+                             f'{layout.view_log(output, stem)}')
+            else:
+                raise error
+            manifest.write(meta_path, meta)
+
+        _run_each({stem: (lambda stem=stem: localize(stem)) for stem in todo},
+                  opts.jobs, finished)
+
+    missing = [s for s in stems if s not in localized]
+    if missing:
+        logger.warning(f'{len(missing)} of {len(stems)} views not localized, '
+                       f'and so not textured: {", ".join(missing)}')
+    return _in_plate_order(stems, localized)
 
 
 def _in_plate_order(order: Sequence[str], chosen) -> List[str]:

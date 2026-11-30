@@ -234,6 +234,16 @@ class TestGroups(unittest.TestCase):
         g = groups.split([0, 1, 2], [])
         self.assertEqual((g.groups, g.singletons), ((), (0, 1, 2)))
 
+    def test_neighbors_are_the_partners_among_the_chosen(self):
+        pairs = [('c', 'a'), ('c', 'b'), ('c', 'd'), ('a', 'b'), ('d', 'e')]
+        near = groups.neighbors(pairs, among=['b', 'a'])
+        # In ``among``'s order, whichever side of the pair the view was on.
+        self.assertEqual(near['c'], ['b', 'a'])
+        self.assertEqual(near['a'], ['b'])
+        self.assertEqual(near['b'], ['a'])
+        self.assertNotIn('d', near)  # no partner among them
+        self.assertNotIn('e', near)
+
     def test_read_pairs_both_spellings(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'pairs.txt'
@@ -497,6 +507,28 @@ class TestTools(unittest.TestCase):
                      '--report', '--camera'):
             self.assertIn(flag, argv)
         self.assertNotIn('--mask', argv)
+
+    def test_view_from_prior_calibrations_needs_no_overhead(self):
+        argv = self.call(
+            tools.localize_view, image=Path('a.jpg'), mesh=Path('r.obj'),
+            prior_calibrations=[Path('b.json'), Path('c.json')],
+            output_calibration=Path('a_mesh_calibration.json'),
+            output_correspondences=Path('a.npy'), report=Path('a.json'),
+            camera=Path('k.txt'))
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv)
+                          if a == '--prior-calibration'], ['b.json', 'c.json'])
+        for flag in ('--overhead-image', '--overhead-calibration',
+                     '--overhead-position-map'):
+            self.assertNotIn(flag, argv)
+
+    def test_view_with_neither_overhead_nor_prior_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'prior_calibrations'):
+            self.call(tools.localize_view, image=Path('a.jpg'),
+                      mesh=Path('r.obj'),
+                      output_calibration=Path('a_mesh_calibration.json'),
+                      output_correspondences=Path('a.npy'),
+                      report=Path('a.json'), camera=Path('k.txt'),
+                      overhead_image=Path('o.tif'))
 
     def test_overhead_features(self):
         argv = self.call(tools.overhead_features,
@@ -778,10 +810,135 @@ class TestViewsSideBySide(unittest.TestCase):
              for s in self.stems})
 
 
+@unittest.skipIf(pipeline is None, 'pgs_recon.viewset.pipeline does not import')
+class TestNeighborPriors(unittest.TestCase):
+    """A view the overhead gave no prior, localized from its matched
+    neighbors' poses instead -- and resumed as such."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        d = self.dir = Path(self._d.name)
+        self.output = d / 'out'
+        self.files = {}
+        for name in ('reference.obj', 'position.npy', 'camera.txt', 'a.png',
+                     'b.png', 'c.png', 'd.png'):
+            self.files[name] = d / name
+            self.files[name].write_text(name)
+        self.stems = ['a', 'b', 'c', 'd']
+        self.plate = mock.Mock(
+            images=[self.files[f'{s}.png'] for s in self.stems],
+            overhead=Overhead(d / 'o.json', d / 'o.png'))
+        self.meta = {'views': {}}
+        self.meta_path = d / 'manifest.json'
+        # d is matched only to c, so it can be placed only once c is.
+        self.pairs = [('a', 'c'), ('b', 'c'), ('c', 'd'), ('a', 'b')]
+        #: What the overhead cannot place, and what nothing can.
+        self.no_overhead = {'c', 'd'}
+        self.unplaceable = set()
+        self.status = {}
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def view(self, image, mesh, **kw):
+        """The binary: writes a report and, when it places the view, a
+        calibration; fails with exit 5 when it does not."""
+        stem = image.stem
+        seeded = bool(kw.get('prior_calibrations'))
+        placed = (stem not in self.unplaceable
+                  and (seeded or stem not in self.no_overhead))
+        status = self.status.get(stem, 'done' if placed else 'no-prior')
+        layout.view_dir(self.output, stem).mkdir(parents=True, exist_ok=True)
+        layout.view_report(self.output, stem).write_text(
+            json.dumps({'status': status}))
+        if status != 'done':
+            raise pipeline.ToolFailed(['pgs-localize-joint'], 5)
+        layout.view_calibration(self.output, stem).write_text(
+            f'{stem} from {kw.get("prior_calibrations")}')
+
+    def localize(self):
+        """localize_views, then the neighbor phase, as ``run`` sequences
+        them. Returns what was localized and every call, by stem."""
+        with mock.patch.object(pipeline, 'describe_overhead',
+                               return_value=None), \
+                mock.patch.object(pipeline.tools, 'localize_view',
+                                  side_effect=self.view) as tool, \
+                self.assertLogs(pipeline.logger, 'INFO') as logs:
+            done = pipeline.localize_views(
+                self.plate, self.files['reference.obj'],
+                self.files['position.npy'], self.files['camera.txt'], {},
+                self.output, pipeline.Options(), self.meta, self.meta_path)
+            done = pipeline.localize_from_neighbors(
+                self.plate, self.files['reference.obj'],
+                self.files['camera.txt'], {}, self.pairs, done, self.output,
+                pipeline.Options(), self.meta, self.meta_path)
+        calls = [(c.args[0].stem, [p.parent.name for p in
+                                   c.kwargs.get('prior_calibrations', ())])
+                 for c in tool.call_args_list]
+        self.logs = logs.output
+        return done, calls
+
+    def test_placed_from_neighbors_one_ring_at_a_time(self):
+        done, calls = self.localize()
+        self.assertEqual(done, self.stems)
+        seeded = [c for c in calls if c[1]]
+        # c from both of its localized partners; d only once c was placed.
+        self.assertEqual(seeded, [('c', ['a', 'b']), ('d', ['c'])])
+        self.assertEqual(self.meta['views']['c']['prior_from'], ['a', 'b'])
+        self.assertEqual(self.meta['views']['c']['status'], 'done')
+        self.assertNotIn('position_map', self.meta['views']['c']['inputs'])
+        self.assertIn('prior:a', self.meta['views']['c']['inputs'])
+
+    def test_only_a_missing_prior_is_retried(self):
+        # c found a prior and then failed at the mesh: a neighbor's pose
+        # would fail the same way.
+        self.status['c'] = 'no-correspondences'
+        done, calls = self.localize()
+        self.assertEqual(done, ['a', 'b'])
+        self.assertEqual([c for c in calls if c[1]], [])
+
+    def test_a_view_no_neighbor_places_is_tried_once(self):
+        self.unplaceable = {'c'}
+        done, calls = self.localize()
+        self.assertEqual(done, ['a', 'b'])
+        self.assertEqual([c for c in calls if c[1]], [('c', ['a', 'b'])])
+        self.assertEqual(self.meta['views']['c']['status'], 'failed')
+        self.assertTrue(any(line.startswith('WARNING') and 'c, d' in line
+                            for line in self.logs))
+
+    def test_a_second_run_redoes_nothing(self):
+        self.localize()
+        done, calls = self.localize()
+        self.assertEqual(done, self.stems)
+        self.assertEqual(calls, [])
+
+    def test_relocalizing_a_neighbor_requeues_everything_placed_from_it(self):
+        self.localize()
+        # a is localized again (its record lost), so c -- placed from a --
+        # and d -- placed from c -- are stale; b is not.
+        del self.meta['views']['a']
+        done, calls = self.localize()
+        self.assertEqual(done, self.stems)
+        self.assertEqual(sorted({stem for stem, _ in calls}), ['a', 'c', 'd'])
+        self.assertIn(('c', ['a', 'b']), calls)
+        self.assertIn(('d', ['c']), calls)
+
+
 try:
     from pgs_recon.viewset import cli
 except ImportError:  # configargparse
     cli = None
+
+
+@unittest.skipIf(cli is None, 'needs configargparse')
+class TestNeighborPriorsFlag(unittest.TestCase):
+    def parse(self, *extra):
+        return cli._parser().parse_args(
+            ['-r', '/recon', '-i', '/images', '-o', '/out', *extra])
+
+    def test_on_by_default_and_off_on_request(self):
+        self.assertTrue(self.parse().neighbor_priors)
+        self.assertFalse(self.parse('--no-neighbor-priors').neighbor_priors)
 
 
 @unittest.skipIf(cli is None, 'needs configargparse')

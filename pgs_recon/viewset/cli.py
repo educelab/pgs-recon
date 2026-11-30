@@ -104,6 +104,12 @@ def _parser() -> configargparse.ArgumentParser:
     solve.add_argument('--mask', default=None,
                        help='Image whose zero pixels are never matched (the '
                             'sample square).')
+    solve.add_argument('--no-neighbor-priors', dest='neighbor_priors',
+                       action='store_false',
+                       help='Leave a view the overhead gives no prior '
+                            'unlocalized, rather than trying again from the '
+                            'poses of the localized views it matched (ADR 0013 '
+                            'Decision 2).')
     solve.add_argument('--vignette-mask', action='store_true',
                        help='Mask the lens vignette: the dark region at the '
                             'image corners, voted on by every image shot with '
@@ -219,6 +225,7 @@ def _main():
         vignette_mask=args.vignette_mask,
         threads=args.threads,
         jobs=args.jobs,
+        neighbor_priors=args.neighbor_priors,
         skip_texture=args.skip_texture,
         combined_texture=args.combined_texture))
 

@@ -41,6 +41,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Tuple
 
 try:
     import cv2
@@ -179,7 +180,7 @@ class TestLocalizeJoint(unittest.TestCase):
         cls.localize = binary('pgs-localize')
         cls.tmp = tempfile.TemporaryDirectory()
         d = cls.dir = Path(cls.tmp.name)
-        texture = scene.make_texture()
+        texture = cls.texture = scene.make_texture()
         cls.mesh = scene.write_plane(d, texture)
         cls.overhead = make_overhead(d, cls.mesh, texture, cls.localize,
                                      cls.joint)
@@ -312,6 +313,77 @@ class TestLocalizeJoint(unittest.TestCase):
         for name in ('cal.json', 'cam.txt', 'qa.png', 'qa_diff.png'):
             self.assertTrue((d / name).is_file(), name)
 
+
+    def view_from_poses(self, out: Path, *calibrations: Path) -> Path:
+        """``view`` with --prior-calibration and no overhead at all."""
+        out.mkdir(parents=True, exist_ok=True)
+        argv = [self.joint, 'view', '--image', self.dir / 'handheld.png',
+                '--mesh', self.mesh, '--camera', self.dir / 'handheld.cam',
+                '--output-calibration', out / 'cal.json',
+                '--output-correspondences', out / 'corr.npy',
+                '--report', out / 'report.json', '--seed', 3, '--threads', 2]
+        for c in calibrations:
+            argv += ['--prior-calibration', c]
+        run(argv)
+        return out
+
+    def neighbor_poses(self) -> Tuple[Path, Path]:
+        """A matched neighbor's calibration, and a pose off the plate.
+
+        The neighbor is a second view overlapping the hand-held one by about
+        half, tilted and turned differently, placed through the overhead.
+        Made once, by whichever test asks first.
+        """
+        n = self.dir / 'neighbor'
+        far = self.dir / 'far.json'
+        if not far.exists():
+            neighbor = scene.View(
+                R=scene.rot_x(-5.0) @ scene.rot_z(-10.0) @ scene.DOWN,
+                C=np.array([22.0, 9.0, 60.0]), f=1600.0, cx=403.0, cy=297.0,
+                width=800, height=600)
+            cv2.imwrite(str(self.dir / 'neighbor.png'),
+                        scene.render(neighbor, self.texture, gamma=1.2,
+                                     seed=9))
+            localize_view(self.joint, self.dir, self.mesh,
+                          self.dir / 'neighbor.png',
+                          self.dir / 'handheld.cam', n)
+            # Off the plate: the render there is empty and places nothing.
+            data = json.loads((n / 'cal.json').read_text())
+            data['extrinsics'][0]['value']['center'][0] += 500.0
+            far.write_text(json.dumps(data))
+        return n / 'cal.json', far
+
+    def test_view_localizes_from_a_neighbors_pose(self):
+        near, far = self.neighbor_poses()
+        d = self.view_from_poses(self.dir / 'from_neighbor', far, near)
+        report = json.loads((d / 'report.json').read_text())
+        self.assertEqual(report['status'], 'done')
+        self.assertEqual(report['prior']['source'], 'calibration')
+        self.assertNotIn('overhead_image', report)
+        # Every pose is tried; the one that overlaps is the prior.
+        ladder = {t['calibration']: t['resection_inliers']
+                  for t in report['prior']['ladder']}
+        self.assertEqual(ladder[str(far)], 0)
+        self.assertGreater(ladder[str(near)], 0)
+
+        center = np.array(report['pose']['center'])
+        self.assertLess(np.linalg.norm(center - self.handheld.C), 0.2,
+                        f'solved {center}, truth {self.handheld.C}')
+        self.assertTrue(report['heldout']['ok'])
+        self.assertLess(report['heldout']['rms_px'], 1.5)
+
+    def test_a_pose_that_overlaps_nothing_gives_no_prior(self):
+        _, far = self.neighbor_poses()
+        with self.assertRaisesRegex(AssertionError, 'exited 5'):
+            self.view_from_poses(self.dir / 'from_far', far)
+        report = json.loads(
+            (self.dir / 'from_far' / 'report.json').read_text())
+        self.assertEqual(report['status'], 'no-prior')
+
+    def test_view_without_overhead_or_poses_is_refused(self):
+        with self.assertRaisesRegex(AssertionError,
+                                    'required without --prior-calibration'):
+            self.view_from_poses(self.dir / 'from_nothing')
 
 
 class _AdjustFixture(unittest.TestCase):

@@ -127,6 +127,37 @@ not run, and the hand-held pairs are the only graded evidence. The manual seed
 remains unbuilt; a plate with neither an overhead nor a reference mesh is still
 refused.
 
+*Amended after PHerc118 Cr04 band 0950-40-b: a neighbor's pose when the
+overhead gives none.* Seven of 35 views found no prior. Five were at the edge
+of the grid or blank: x05y01 and x05y02 had no features at all, even to
+OpenMVG's SIFT. x04y02 was in the interior and left a hole in the combined
+texture. Its 5.5k features, against 13-36k for most views, gave 4-5 consistent
+matches against the overhead at every scale, too few to resect. It still had a
+surviving pair with five neighbors: Decision 3's matching placed it in the
+group, but nothing in the run could use that, because a view with no pose was
+in none of the group's ties.
+
+So `view --prior-calibration` takes the prior from one or more given poses
+instead of the overhead. The mesh is rendered at each pose with the view's
+starting K, the query is matched against each render as it would be against
+the overhead, and the resection that keeps the most inliers is the prior.
+Refinement then goes on as usual, so what is emitted is an ordinary
+mesh-anchored calibration, and the view enters the groups, the adjustment and
+QA like any other. A pose only has to overlap the view; it does not have to
+fall inside render-and-match's basin. `pgs-localize-set` passes it the
+mesh-only calibrations of every localized view the failed view shares a
+surviving pair with. It retries only views whose report says `no-prior`,
+because any other failure would fail the same way from a neighbor's pose. It
+repeats while views are being placed, so a view whose only neighbors were
+placed this way is reached too. Such a view is current against its neighbors'
+calibrations, not the overhead, and is localized again whenever one of those
+neighbors is. `--no-neighbor-priors` turns the phase off.
+
+The same flag is the manual seed this Decision deferred: a pose known any other
+way, for example from the stage's position at that grid cell, written as a
+one-view calibration, is a prior as well. A view that matches no neighbor and
+not the overhead still needs one.
+
 ### 3. Structure from the hand-held views, triangulated from the mesh poses
 
 The strongest signal in the data is hand-held IR against hand-held IR: same

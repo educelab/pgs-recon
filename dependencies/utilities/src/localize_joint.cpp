@@ -447,6 +447,8 @@ auto overheadFeatures(const std::vector<std::string>& argv) -> int
 /// One rung of the prior's scale ladder, as reported.
 struct ScaleTrial {
   double scale{1.0};
+  /// The --prior-calibration this trial rendered from; empty for the overhead.
+  std::string source;
   std::size_t queryFeatures{0};
   loc::MatchReport matches;
   std::size_t solveInliers{0};
@@ -472,6 +474,7 @@ auto view(const std::vector<std::string>& argv) -> int
     ("output-camera", po::value<std::string>(), "also write the solved camera as a flat camera file")
     ("qa-render", po::value<std::string>(), "write the render at the solved pose, plus a difference image beside it. A frame error moves no residual; looking is what catches it")
     ("prior-scales", po::value<std::string>()->default_value("1,0.5,0.25,0.125"), "query downscales tried against the overhead image, comma-separated in (0, 1]. The scale whose resection keeps the most inliers is the prior. Phase 1 measures what this ladder should be")
+    ("prior-calibration", po::value<std::vector<std::string>>()->composing(), "a one-view calibration whose pose to take the prior from instead of the overhead; repeatable. The mesh is rendered at each pose with the starting K, the query is matched against each render, and the resection keeping the most inliers is the prior. Need only overlap the view, not land inside render-and-match's basin: an overlapping neighbor's pose is enough. With it, the overhead flags are not needed and not read")
     ("heldout-split", po::value<int>()->default_value(400), "side, in query pixels, of the held-out checkerboard (ADR 0011 Decision 7)")
     ("seed", po::value<unsigned int>(), "seed the RANSACs; unset is nondeterministic")
     ("threads", po::value<int>()->default_value(0), "renderer threads; 0 uses all")
@@ -480,16 +483,28 @@ auto view(const std::vector<std::string>& argv) -> int
   po::variables_map args;
   if (const auto code = parseOrExit(
           "view", opts, argv,
-          {"image", "mesh", "overhead-image", "overhead-calibration",
-           "overhead-position-map", "camera", "output-calibration",
+          {"image", "mesh", "camera", "output-calibration",
            "output-correspondences", "report"},
           args);
       code >= 0) {
     return code;
   }
+  // The prior comes from the overhead unless poses to take it from are given.
+  const auto fromPoses = args.count("prior-calibration") > 0;
+  if (not fromPoses) {
+    for (const auto* r :
+         {"overhead-image", "overhead-calibration", "overhead-position-map"}) {
+      if (not args.count(r)) {
+        std::cerr << "ERROR: --" << r
+                  << " is required without --prior-calibration\n";
+        return BAD_ARG;
+      }
+    }
+  }
   if (not requireFiles(args, {"image", "mesh", "overhead-image",
                               "overhead-calibration", "overhead-position-map",
-                              "overhead-features", "camera", "mask"})) {
+                              "overhead-features", "camera", "mask",
+                              "prior-calibration"})) {
     return IO_ERROR;
   }
   // No --sfm-transform here, deliberately: the position map was rendered in the
@@ -551,69 +566,22 @@ auto view(const std::vector<std::string>& argv) -> int
   std::cout << "Starting K:\n";
   loc::DescribeCamera(std::cout, camera);
 
-  loc::Render overhead;
-  try {
-    overhead = ReadOverhead(path("overhead-image"),
-                            path("overhead-position-map"));
-    const auto overheadCam =
-        ReadCalibrationCamera(path("overhead-calibration"), std::nullopt);
-    if (overheadCam.width != overhead.gray.cols or
-        overheadCam.height != overhead.gray.rows) {
-      throw std::runtime_error("--overhead-calibration is not this image's");
-    }
-  } catch (const std::exception& e) {
-    std::cerr << "ERROR: " << e.what() << "\n";
-    return IO_ERROR;
-  }
-
   std::ostringstream report;
   report << "{\n  \"tool\": \"pgs-localize-joint view\",\n"
          << "  \"image\": " << quote(image.string()) << ",\n"
-         << "  \"mesh\": " << quote(path("mesh").string()) << ",\n"
-         << "  \"overhead_image\": " << quote(path("overhead-image").string())
-         << ",\n"
-         << "  \"camera\": " << quote(path("camera").string()) << ",\n";
-
-  // --- prior: the query against the overhead image, over a scale ladder --------
-  loc::ReferenceFeatures overheadFeatures;
-  if (args.count("overhead-features")) {
-    try {
-      overheadFeatures = loc::LoadFeatures(path("overhead-features"));
-    } catch (const std::exception& e) {
-      std::cerr << "ERROR: --overhead-features: " << e.what() << "\n";
-      return IO_ERROR;
+         << "  \"mesh\": " << quote(path("mesh").string()) << ",\n";
+  if (fromPoses) {
+    report << "  \"prior_calibrations\": [";
+    const auto& seeds = args["prior-calibration"].as<std::vector<std::string>>();
+    for (std::size_t i = 0; i < seeds.size(); ++i) {
+      report << (i ? ", " : "") << quote(seeds[i]);
     }
-    // Cheap evidence it was made from this overhead: every feature must sit
-    // on a pixel that lifts. A different image's would not.
-    // Truncated, as openMVG's describer indexes its mask.
-    const auto& regions = *overheadFeatures.regions;
-    for (std::size_t i = 0; i < regions.RegionCount(); ++i) {
-      const auto at = regions.GetRegionPosition(i);
-      const auto x = static_cast<int>(at.x());
-      const auto y = static_cast<int>(at.y());
-      if (x < 0 or y < 0 or x >= overhead.gray.cols or
-          y >= overhead.gray.rows or
-          overhead.textured.at<unsigned char>(y, x) == 0) {
-        std::cerr << "ERROR: --overhead-features has a feature off this "
-                     "overhead's surface; it was made from another overhead\n";
-        return BAD_ARG;
-      }
-    }
-    std::cout << "Loaded the overhead's features: " << path("overhead-features")
-              << "\n";
+    report << "],\n";
   } else {
-    std::cout << "Describing the overhead image ("
-              << cv::countNonZero(overhead.textured) << " pixels on the mesh)"
-              << std::endl;
-    overheadFeatures = DescribeOverhead(overhead);
+    report << "  \"overhead_image\": "
+           << quote(path("overhead-image").string()) << ",\n";
   }
-  std::cout << "  " << overheadFeatures.regions->RegionCount()
-            << " overhead features\n";
-  if (overheadFeatures.regions->RegionCount() == 0) {
-    std::cerr << "ERROR: no features on the overhead image: is it blank? Not "
-                 "this view's fault, and no --prior-scales ladder will help\n";
-    return NO_CORRESPONDENCES;
-  }
+  report << "  \"camera\": " << quote(path("camera").string()) << ",\n";
 
   const auto query01 = loc::ToGray01(queryRaw);
   // The full-resolution query, normalized and described once. The ladder's
@@ -627,58 +595,178 @@ auto view(const std::vector<std::string>& argv) -> int
   std::vector<ScaleTrial> trials;
   std::optional<loc::SolveResult> prior;
   double priorScale = 0.0;
-  for (const auto s : scales) {
-    ScaleTrial trial;
-    trial.scale = s;
-    cv::Mat qNorm = queryNorm;
-    const openMVG::features::Regions* qRegions = queryRegions.get();
-    std::unique_ptr<openMVG::features::Regions> scaledRegions;
-    if (s < 1.0) {
-      cv::Mat q01;
-      cv::Mat qMask;
-      cv::resize(query01, q01, {}, s, s, cv::INTER_AREA);
-      if (not mask.empty()) {
-        cv::resize(mask, qMask, q01.size(), 0, 0, cv::INTER_NEAREST);
+  // The mesh is read here when the prior needs renders, and otherwise only
+  // once the prior is in hand: a view the overhead cannot place never pays
+  // for it.
+  loc::MeshBundle bundle;
+  if (fromPoses) {
+    // --- prior: the query against a render at each given pose ----------------
+    try {
+      bundle = loc::ReadMeshBundle(path("mesh"));
+      if (not bundle.has_texture()) {
+        throw std::runtime_error("the mesh carries no usable texture");
       }
-      qNorm = loc::LocalNormalize(q01, priorOpts.normalizeSigma,
-                                  priorOpts.normalizeClip);
-      scaledRegions = loc::DescribeImage(qNorm, qMask, priorOpts.preset);
-      qRegions = scaledRegions.get();
+    } catch (const std::exception& e) {
+      std::cerr << "ERROR: " << e.what() << "\n";
+      return IO_ERROR;
     }
-    trial.queryFeatures = qRegions->RegionCount();
-    auto corrs = loc::CorrespondFromReference(
-        overhead, overheadFeatures, qNorm, *qRegions, priorOpts,
-        trial.matches);
-    // Back into the full-resolution query's pixels, centers to centers.
-    for (auto& c : corrs) {
-      c.uv = ((c.uv.array() + 0.5) / s - 0.5).matrix();
-    }
-    if (corrs.size() >= kMinCorrespondences) {
-      auto solved = loc::SolvePose(corrs, intrinsic, kModel, solver, queryW,
-                                   queryH, 0.0);
-      if (solved.ok) {
-        trial.solveInliers = solved.inliers.size();
-        if (not prior or solved.inliers.size() > prior->inliers.size()) {
-          prior = std::move(solved);
-          priorScale = s;
+    for (const auto& seed :
+         args["prior-calibration"].as<std::vector<std::string>>()) {
+      ScaleTrial trial;
+      trial.source = seed;
+      // The query's own starting K, at the seed's pose: the render is then
+      // the query's size, and only the pose differs from the query's.
+      auto seedCam = camera;
+      try {
+        const auto given = ReadCalibrationCamera(seed, std::nullopt);
+        seedCam.R = given.R;
+        seedCam.t = given.t;
+        seedCam.havePose = true;
+      } catch (const std::exception& e) {
+        std::cerr << "ERROR: --prior-calibration: " << e.what() << "\n";
+        return IO_ERROR;
+      }
+      const auto seedRender = loc::RenderMesh(bundle, seedCam, threads);
+      const auto seedFeatures =
+          loc::DescribeReference(seedRender, priorOpts, seedRender.textured);
+      trial.queryFeatures = queryRegions->RegionCount();
+      const auto corrs = loc::CorrespondFromReference(
+          seedRender, seedFeatures, queryNorm, *queryRegions, priorOpts,
+          trial.matches);
+      if (corrs.size() >= kMinCorrespondences) {
+        auto solved = loc::SolvePose(corrs, intrinsic, kModel, solver, queryW,
+                                     queryH, 0.0);
+        if (solved.ok) {
+          trial.solveInliers = solved.inliers.size();
+          if (not prior or solved.inliers.size() > prior->inliers.size()) {
+            prior = std::move(solved);
+            priorScale = 1.0;
+          }
         }
       }
+      std::cout << "  " << seed << ": " << trial.queryFeatures
+                << " query features, " << trial.matches.lowePassed
+                << " Lowe, " << trial.matches.similarityInliers
+                << " similarity, " << trial.matches.lifted << " lifted, "
+                << trial.solveInliers << " resection inliers\n";
+      trials.push_back(trial);
     }
-    std::cout << "  scale " << s << ": " << trial.queryFeatures
-              << " query features, " << trial.matches.lowePassed
-              << " Lowe, " << trial.matches.similarityInliers
-              << " similarity, " << trial.matches.lifted << " lifted, "
-              << trial.solveInliers << " resection inliers\n";
-    trials.push_back(trial);
+  } else {
+    loc::Render overhead;
+    try {
+      overhead = ReadOverhead(path("overhead-image"),
+                              path("overhead-position-map"));
+      const auto overheadCam =
+          ReadCalibrationCamera(path("overhead-calibration"), std::nullopt);
+      if (overheadCam.width != overhead.gray.cols or
+          overheadCam.height != overhead.gray.rows) {
+        throw std::runtime_error("--overhead-calibration is not this image's");
+      }
+    } catch (const std::exception& e) {
+      std::cerr << "ERROR: " << e.what() << "\n";
+      return IO_ERROR;
+    }
+
+    // --- prior: the query against the overhead image, over a scale ladder --------
+    loc::ReferenceFeatures overheadFeatures;
+    if (args.count("overhead-features")) {
+      try {
+        overheadFeatures = loc::LoadFeatures(path("overhead-features"));
+      } catch (const std::exception& e) {
+        std::cerr << "ERROR: --overhead-features: " << e.what() << "\n";
+        return IO_ERROR;
+      }
+      // Cheap evidence it was made from this overhead: every feature must sit
+      // on a pixel that lifts. A different image's would not.
+      // Truncated, as openMVG's describer indexes its mask.
+      const auto& regions = *overheadFeatures.regions;
+      for (std::size_t i = 0; i < regions.RegionCount(); ++i) {
+        const auto at = regions.GetRegionPosition(i);
+        const auto x = static_cast<int>(at.x());
+        const auto y = static_cast<int>(at.y());
+        if (x < 0 or y < 0 or x >= overhead.gray.cols or
+            y >= overhead.gray.rows or
+            overhead.textured.at<unsigned char>(y, x) == 0) {
+          std::cerr << "ERROR: --overhead-features has a feature off this "
+                       "overhead's surface; it was made from another overhead\n";
+          return BAD_ARG;
+        }
+      }
+      std::cout << "Loaded the overhead's features: " << path("overhead-features")
+                << "\n";
+    } else {
+      std::cout << "Describing the overhead image ("
+                << cv::countNonZero(overhead.textured) << " pixels on the mesh)"
+                << std::endl;
+      overheadFeatures = DescribeOverhead(overhead);
+    }
+    std::cout << "  " << overheadFeatures.regions->RegionCount()
+              << " overhead features\n";
+    if (overheadFeatures.regions->RegionCount() == 0) {
+      std::cerr << "ERROR: no features on the overhead image: is it blank? Not "
+                   "this view's fault, and no --prior-scales ladder will help\n";
+      return NO_CORRESPONDENCES;
+    }
+
+    for (const auto s : scales) {
+      ScaleTrial trial;
+      trial.scale = s;
+      cv::Mat qNorm = queryNorm;
+      const openMVG::features::Regions* qRegions = queryRegions.get();
+      std::unique_ptr<openMVG::features::Regions> scaledRegions;
+      if (s < 1.0) {
+        cv::Mat q01;
+        cv::Mat qMask;
+        cv::resize(query01, q01, {}, s, s, cv::INTER_AREA);
+        if (not mask.empty()) {
+          cv::resize(mask, qMask, q01.size(), 0, 0, cv::INTER_NEAREST);
+        }
+        qNorm = loc::LocalNormalize(q01, priorOpts.normalizeSigma,
+                                    priorOpts.normalizeClip);
+        scaledRegions = loc::DescribeImage(qNorm, qMask, priorOpts.preset);
+        qRegions = scaledRegions.get();
+      }
+      trial.queryFeatures = qRegions->RegionCount();
+      auto corrs = loc::CorrespondFromReference(
+          overhead, overheadFeatures, qNorm, *qRegions, priorOpts,
+          trial.matches);
+      // Back into the full-resolution query's pixels, centers to centers.
+      for (auto& c : corrs) {
+        c.uv = ((c.uv.array() + 0.5) / s - 0.5).matrix();
+      }
+      if (corrs.size() >= kMinCorrespondences) {
+        auto solved = loc::SolvePose(corrs, intrinsic, kModel, solver, queryW,
+                                     queryH, 0.0);
+        if (solved.ok) {
+          trial.solveInliers = solved.inliers.size();
+          if (not prior or solved.inliers.size() > prior->inliers.size()) {
+            prior = std::move(solved);
+            priorScale = s;
+          }
+        }
+      }
+      std::cout << "  scale " << s << ": " << trial.queryFeatures
+                << " query features, " << trial.matches.lowePassed
+                << " Lowe, " << trial.matches.similarityInliers
+                << " similarity, " << trial.matches.lifted << " lifted, "
+                << trial.solveInliers << " resection inliers\n";
+      trials.push_back(trial);
+    }
   }
 
-  report << "  \"prior\": {\n    \"scale\": " << number(priorScale)
+  report << "  \"prior\": {\n    \"source\": "
+         << quote(fromPoses ? "calibration" : "overhead")
+         << ",\n    \"scale\": " << number(priorScale)
          << ",\n    \"inliers\": "
          << (prior ? prior->inliers.size() : std::size_t{0})
          << ",\n    \"ladder\": [";
   for (std::size_t i = 0; i < trials.size(); ++i) {
     const auto& t = trials[i];
-    report << (i ? ", " : "") << "{\"scale\": " << number(t.scale)
+    report << (i ? ", " : "") << "{";
+    if (not t.source.empty()) {
+      report << "\"calibration\": " << quote(t.source) << ", ";
+    }
+    report << "\"scale\": " << number(t.scale)
            << ", \"query_features\": " << t.queryFeatures
            << ", \"lowe_passed\": " << t.matches.lowePassed
            << ", \"similarity_inliers\": " << t.matches.similarityInliers
@@ -693,10 +781,18 @@ auto view(const std::vector<std::string>& argv) -> int
     f << report.str() << tail << "}\n";
   };
 
+  if (not prior and fromPoses) {
+    std::cerr << "ERROR: the query resected against no render at a "
+                 "--prior-calibration pose. Does each pose overlap this "
+                 "view?\n";
+    writeReport("  \"status\": \"no-prior\"\n");
+    return NO_CORRESPONDENCES;
+  }
   if (not prior) {
     std::cerr << "ERROR: no scale of the query resected against the overhead "
-                 "image. Try a wider --prior-scales ladder; if none works, the "
-                 "view needs a manual seed (ADR 0013 Decision 2)\n";
+                 "image. Try a wider --prior-scales ladder; if none works, give "
+                 "the view a pose to start from with --prior-calibration (ADR "
+                 "0013 Decision 2)\n";
     writeReport("  \"status\": \"no-prior\"\n");
     return NO_CORRESPONDENCES;
   }
@@ -706,14 +802,15 @@ auto view(const std::vector<std::string>& argv) -> int
   std::cout << "Prior pose (scale " << priorScale << "):\n";
   loc::DescribeCamera(std::cout, priorCam);
 
-  loc::MeshBundle bundle;
   loc::Render render;
   std::vector<loc::Correspondence> corrs;
   loc::MatchReport refineMatches;
   try {
-    bundle = loc::ReadMeshBundle(path("mesh"));
-    if (not bundle.has_texture()) {
-      throw std::runtime_error("the mesh carries no usable texture");
+    if (not fromPoses) {
+      bundle = loc::ReadMeshBundle(path("mesh"));
+      if (not bundle.has_texture()) {
+        throw std::runtime_error("the mesh carries no usable texture");
+      }
     }
     render = loc::RenderMesh(bundle, priorCam, threads);
     // The texture mask: no keypoint from the edge of an untextured region,

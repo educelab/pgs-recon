@@ -15,8 +15,8 @@ with openMVG, OpenCV and the renderer:
   Optionally also the rendered texture: a virtual overhead.
 - ``overhead-features`` -- describe the overhead image once, exactly as
   ``view`` would, so each view loads the features instead.
-- ``view`` -- localize one hand-held image: overhead prior, then render-and-match
-  against the IR reference mesh. Emits the one-view calibration and the inlier
+- ``view`` -- localize one hand-held image: overhead prior (or a render at a
+  given pose), then render-and-match against the IR reference mesh. Emits the one-view calibration and the inlier
   correspondences the adjustment consumes.
 - ``adjust`` -- the joint adjustment: one shared intrinsic, every pose, mesh
   points fixed, tie points free, plus the focal cost curve.
@@ -79,10 +79,13 @@ def overhead_features(overhead_image: Path, overhead_position_map: Path,
          '--output', output])
 
 
-def localize_view(image: Path, mesh: Path, overhead_image: Path,
-                  overhead_calibration: Path, overhead_position_map: Path,
-                  camera: Path, output_calibration: Path,
+def localize_view(image: Path, mesh: Path, *, camera: Path,
+                  output_calibration: Path,
                   output_correspondences: Path, report: Path,
+                  overhead_image: Optional[Path] = None,
+                  overhead_calibration: Optional[Path] = None,
+                  overhead_position_map: Optional[Path] = None,
+                  prior_calibrations: Sequence[Path] = (),
                   mask: Optional[Path] = None,
                   overhead_features: Optional[Path] = None,
                   output_camera: Optional[Path] = None,
@@ -108,17 +111,29 @@ def localize_view(image: Path, mesh: Path, overhead_image: Path,
     describes the overhead itself. ``log`` takes the binary's output instead
     of this process's stdout. ``prior_scales`` is the comma-separated ladder of
     query downscales tried against the overhead (``"1,0.5,0.25,0.125"``).
+
+    ``prior_calibrations`` replaces the overhead as the source of the prior:
+    one-view calibrations whose poses overlap this view -- its matched
+    neighbors', or a pose known some other way. The mesh is rendered at each
+    and the query matched against it. With them, the three overhead
+    arguments are not needed; without them, all three are.
     """
+    overhead = (overhead_image, overhead_calibration, overhead_position_map)
+    if not prior_calibrations and any(o is None for o in overhead):
+        raise ValueError('localize_view needs the overhead image, '
+                         'calibration and position map, or prior_calibrations')
     command = [resolve_exe(BINARY), 'view',
                '--image', image, '--mesh', mesh,
-               '--overhead-image', overhead_image,
-               '--overhead-calibration', overhead_calibration,
-               '--overhead-position-map', overhead_position_map,
                '--camera', camera,
                '--output-calibration', output_calibration,
                '--output-correspondences', output_correspondences,
                '--report', report]
-    command += _optional(('--mask', mask),
+    for calibration in prior_calibrations:
+        command += ['--prior-calibration', calibration]
+    command += _optional(('--overhead-image', overhead_image),
+                         ('--overhead-calibration', overhead_calibration),
+                         ('--overhead-position-map', overhead_position_map),
+                         ('--mask', mask),
                          ('--overhead-features', overhead_features),
                          ('--output-camera', output_camera),
                          ('--qa-render', qa_render),

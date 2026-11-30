@@ -68,6 +68,24 @@ def split(views: Sequence[Hashable],
     )
 
 
+def neighbors(pairs: Iterable[Tuple[Hashable, Hashable]],
+               among: Sequence[Hashable]) -> Dict[Hashable, List[Hashable]]:
+    """Each view's partners under ``pairs`` that are in ``among``, in
+    ``among``'s order.
+
+    What a view that found no prior of its own can start from: a view it
+    shares a surviving pair with overlaps it by construction.
+    """
+    rank = {v: i for i, v in enumerate(among)}
+    out: Dict[Hashable, set] = {}
+    for a, b in pairs:
+        if b in rank:
+            out.setdefault(a, set()).add(b)
+        if a in rank:
+            out.setdefault(b, set()).add(a)
+    return {v: sorted(near, key=rank.__getitem__) for v, near in out.items()}
+
+
 def read_pairs(path: Path) -> List[Tuple[int, int]]:
     """Read an OpenMVG view-pairs file into ``(a, b)`` view-id pairs.
 
