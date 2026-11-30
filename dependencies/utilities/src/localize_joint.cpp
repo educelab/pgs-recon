@@ -297,6 +297,15 @@ auto positionMap(const std::vector<std::string>& argv) -> int
     }
 
     const auto bundle = loc::ReadMeshBundle(args["mesh"].as<std::string>());
+    if (args.count("output-image") and not bundle.has_texture()) {
+      // The position map needs only geometry, but the image would be black:
+      // a virtual overhead with nothing to match, which every view would then
+      // fail against as if its own matching had.
+      std::cerr << "ERROR: --output-image needs a textured mesh, and this one "
+                   "carries no usable texture. Is its .mtl and texture image "
+                   "beside it?\n";
+      return IO_ERROR;
+    }
     const auto render = loc::RenderMesh(
         bundle, camera, static_cast<std::size_t>(args["threads"].as<int>()));
     std::cout << "  " << render.hits << " of "
@@ -416,6 +425,12 @@ auto overheadFeatures(const std::vector<std::string>& argv) -> int
               << cv::countNonZero(overhead.textured) << " pixels on the mesh)"
               << std::endl;
     const auto features = DescribeOverhead(overhead);
+    if (features.regions->RegionCount() == 0) {
+      // Written, it would be reused as current, and every view would fail its
+      // prior as if the fault were its own.
+      std::cerr << "ERROR: no features on the overhead image: is it blank?\n";
+      return NO_CORRESPONDENCES;
+    }
     const auto out = fs::path(args["output"].as<std::string>());
     loc::SaveFeatures(out, features);
     std::cout << "Wrote " << features.regions->RegionCount()
@@ -594,6 +609,11 @@ auto view(const std::vector<std::string>& argv) -> int
   }
   std::cout << "  " << overheadFeatures.regions->RegionCount()
             << " overhead features\n";
+  if (overheadFeatures.regions->RegionCount() == 0) {
+    std::cerr << "ERROR: no features on the overhead image: is it blank? Not "
+                 "this view's fault, and no --prior-scales ladder will help\n";
+    return NO_CORRESPONDENCES;
+  }
 
   const auto query01 = loc::ToGray01(queryRaw);
   // The full-resolution query, normalized and described once. The ladder's

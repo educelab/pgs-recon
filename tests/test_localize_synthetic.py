@@ -213,6 +213,45 @@ class TestLocalizeJoint(unittest.TestCase):
         err = np.linalg.norm(pos[both][:, :2] - truth[both][:, :2], axis=1)
         self.assertLess(np.median(err), 0.1)
 
+    def test_an_untextured_mesh_renders_no_overhead_image(self):
+        # The mesh without its .mtl and texture beside it: the position map
+        # would be right, the image black, and every view would then fail its
+        # prior as if its own matching had.
+        bare = self.dir / 'bare'
+        bare.mkdir(exist_ok=True)
+        (bare / self.mesh.name).write_bytes(self.mesh.read_bytes())
+        with self.assertRaisesRegex(AssertionError, 'no usable texture'):
+            run([self.joint, 'position-map',
+                 '--calibration', self.dir / 'overhead_calibration.json',
+                 '--mesh', bare / self.mesh.name,
+                 '--output', bare / 'position.npy',
+                 '--output-image', bare / 'overhead.png', '--threads', 2])
+        self.assertFalse((bare / 'overhead.png').exists())
+
+    def test_a_blank_overhead_is_refused(self):
+        blank = self.dir / 'blank'
+        blank.mkdir(exist_ok=True)
+        cv2.imwrite(str(blank / 'overhead.png'),
+                    np.zeros((1200, 1200), np.uint8))
+        with self.assertRaisesRegex(AssertionError, 'is it blank'):
+            run([self.joint, 'overhead-features',
+                 '--overhead-image', blank / 'overhead.png',
+                 '--overhead-position-map', self.dir / 'position.npy',
+                 '--output', blank / 'features.npy'])
+        self.assertFalse((blank / 'features.npy').exists(),
+                         'an empty table would be reused as current')
+        with self.assertRaisesRegex(AssertionError, 'is it blank'):
+            run([self.joint, 'view', '--image', self.dir / 'handheld.png',
+                 '--mesh', self.mesh,
+                 '--overhead-image', blank / 'overhead.png',
+                 '--overhead-calibration',
+                 self.dir / 'overhead_calibration.json',
+                 '--overhead-position-map', self.dir / 'position.npy',
+                 '--camera', self.dir / 'handheld.cam',
+                 '--output-calibration', blank / 'cal.json',
+                 '--output-correspondences', blank / 'corr.npy',
+                 '--report', blank / 'report.json', '--threads', 2])
+
     def test_view_with_the_overheads_saved_features_is_the_same_view(self):
         features = self.dir / 'overhead_features.npy'
         run([self.joint, 'overhead-features',
