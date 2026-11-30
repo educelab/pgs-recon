@@ -95,7 +95,12 @@ def _parser() -> configargparse.ArgumentParser:
                             'emitted instead. Default: pgs-localize-joint\'s '
                             '(1). The anchors carry the misregistration the '
                             'tie points correct, so the joint solve fits them '
-                            'worse by design; see ADR 0013 Decision 5.')
+                            'worse by design. On PHerc 118 the gate does more '
+                            'harm than good: it fires on about a third of the '
+                            'views, mostly the weakly anchored ones, and the '
+                            'mesh-only poses it keeps are the misregistered '
+                            'ones. A large value such as 1000 turns it off. '
+                            'See ADR 0013 Decision 5.')
     solve.add_argument('--mask', default=None,
                        help='Image whose zero pixels are never matched (the '
                             'sample square).')

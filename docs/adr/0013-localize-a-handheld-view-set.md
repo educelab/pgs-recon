@@ -312,12 +312,59 @@ f = 24000 px (`--fix-intrinsic`):
 | 1000 (off) | 0 | 46 / 18 / 3 | 0.58 | 2.09 | 3.85 |
 
 With K free and the check off, the grades were 43 / 22 / 2, so the gate, not the
-focal, is what left Cr02's seams misregistered. The check therefore does not detect a
+focal, is what left Cr02's seams misregistered. "Free" here is what the
+flat focal curve leaves anyway: f and the principal point held at the starting
+K, and distortion adjusted. `--fix-intrinsic` holds distortion as well, and
+Pezzo 1 (Cr01, 19 views, no view flagged) shows that costs something. Free, it
+graded 16 / 26 / 1 (median 1.16 px). With K held at any f from 18000 to
+45000 px and distortion held at zero, it graded 11-12 / 27-31 / 1-5, with medians
+of 1.45-1.61 px. Where the starting focal is already in the right range, leave
+K free. The check therefore does not detect a
 moved fragment at this threshold, and on these plates it removes the
 correction from about a third of the views. `pgs-localize-set --divergence-px`
 now reaches it, and is part of what the adjustment is current against. The
 default stays at 1 until a moved fragment has been measured, because only that
 can set the line between it and this.
+
+*Measured again on PHerc118 Cr06, against a ground truth.* Bands 0950-40-a and
+0950-40-b are the same frames: at every grid position the two raw images agree
+to within 1.4 px, as a translation that varies by only 0.04-0.2 px across the
+frame. Their true poses are therefore the same. Each band was localized on its
+own (K free, the gate at its default of 1). Projecting the mesh through a's pose
+and b's pose for the same frame, and subtracting the raw offset, measures how
+far apart the two solves put the same surface point. That is localization error
+and nothing else: no movement, no band gap, no lens difference (the two fitted
+distortions agree to 0.2 px at the corner).
+
+| emitted pose | views | a vs b, RMS px |
+|---|---|---|
+| joint in both runs | 21 | 0.15-1.30, one at 2.08 |
+| mesh-only in either run, as emitted | 11 | 2.40-28.8 (x03y06: 28.8 RMS, 71 max) |
+| the same 11, using their joint poses | 11 | 0.18-2.90 (x03y06: 0.63) |
+
+The gate flagged 10 views in a and 7 in b, 11 in all. The joint poses are on
+disk for every view (`joint/sfm_data.json`), so the last row is the gate turned
+off, not a rerun.
+
+The gate fires where the mesh-only pose is weakest. Six of the 11 views have
+under 75 anchors, against 94-436 for most views, and some have them in a strip
+(x02y06: 1617 × 487 px). Those anchors pin the pose down poorly, so the joint
+solve moves it far and the anchor RMS rises past the threshold. The mesh-only
+pose the gate then keeps is not a reliable reference: two mesh-only solves of
+one frame disagree by up to 29 px RMS, so at least one of them is that far off.
+A flagged view also keeps its mesh-only calibration file, whose distortion is
+zero, while its neighbors get the adjusted distortion (2.7-2.9 px at the
+corner). The two disagree about the lens as well as the pose.
+
+On these plates the gate hurts more than it helps. Agreement between a and b
+shows the joint poses are consistent, not that they are accurate. The
+independent evidence is Cr02's pair QA above, which points the same way. The
+gate has not yet caught a moved fragment. It cannot tell a moved fragment from
+the correction the tie points exist to make, and it removes that correction
+from views that need it most. Until a moved fragment has been measured, run
+PHerc118 with `--divergence-px 1000`. A check that could detect movement would
+look for what only movement leaves: a cluster of anchor residuals under the
+joint pose that point the same way, inside a region whose tie points fit.
 
 ### 6. QA: what is independent and what is circular
 
@@ -336,7 +383,7 @@ The checks that gate:
 |---|---|
 | Per-view held-out score (ADR 0011's checkerboard), against the *joint* K | A poor fit. Bounds the fit, not the registration. |
 | Overlap consistency: two overlapping views projected onto the mesh and compared, IR against IR | Misregistration as doubling. Independent of the overhead entirely. |
-| Per-view divergence, mesh-only vs joint (Decision 5) | A violated no-movement assumption |
+| Per-view divergence, mesh-only vs joint (Decision 5) | A violated no-movement assumption. In practice, at the default threshold, it fires on the correction rather than on movement, and makes registration worse (Decision 5, Cr02 and Cr06) |
 | Focal cost curve (Decision 4) | An undetermined K |
 | Hand-held and overhead 940 projected onto the mesh and compared | Disagreement between two separate solves. Not an error in the mesh they share. |
 | `--qa-render` overlay per view | Frame errors, which ADR 0011 showed are invisible to every residual |

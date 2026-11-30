@@ -1237,7 +1237,7 @@ auto adjust(const std::vector<std::string>& argv) -> int
     ("focal-sweep", po::value<std::string>(), "lo:hi:steps, in pixels, for the focal cost curve. The curve always runs; unset sweeps 0.8x to 1.2x the adjusted focal in 9 steps")
     ("tie-max-px", po::value<double>()->default_value(16.0, "16"), "first cut: how far a tie may reproject, under the mesh-only poses and the starting K, and still enter the first solve. Loose, because those poses carry the misregistration the ties are there to correct")
     ("tie-final-px", po::value<double>()->default_value(4.0, "4"), "second cut: every track is re-triangulated under the first solve's poses and distortion, and kept only within this")
-    ("divergence-px", po::value<double>()->default_value(1.0, "1"), "a view whose anchors reproject this much worse under the joint solve than under its own mesh-only one is divergent: its mesh-only calibration is emitted instead (ADR 0013 Decision 5). Provisional; nothing measured sets it yet")
+    ("divergence-px", po::value<double>()->default_value(1.0, "1"), "a view whose anchors reproject this much worse under the joint solve than under its own mesh-only one is divergent: its mesh-only calibration is emitted instead (ADR 0013 Decision 5). Provisional. On PHerc 118 it does more harm than good: it fires on the tie points' correction, not on movement, and keeps the misregistered pose. A large value such as 1000 turns it off")
     ("threads", po::value<int>()->default_value(0), "solver threads; 0 uses 1")
   ;
   // clang-format on
