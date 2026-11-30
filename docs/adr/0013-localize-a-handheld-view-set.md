@@ -94,12 +94,12 @@ What this leaves:
   its size for a shorter-focal, closer camera is not measured. It is not
   inherited from the overhead registration, and nothing correlates it across
   views through one shared solve.
-- **Coverage gaps remain, smaller.** Faces no rig camera saw take an empty colour
-  in the atlas; faces with no UVs render with a position but no colour
+- **Coverage gaps remain, smaller.** Faces no rig camera saw take an empty color
+  in the atlas; faces with no UVs render with a position but no color
   (`localize_render.cpp`). Either way the render has a boundary no photograph
   shows. The render therefore needs a **texture-validity mask**, covering both,
   handed to feature detection so no keypoint is taken from it. The atlas is built
-  with an empty colour chosen so that it can be told from dark surface.
+  with an empty color chosen so that it can be told from dark surface.
 - **The resolution gap is the atlas's.** Render-and-match runs at roughly the
   IR940 atlas's texel scale, so detail finer than that reaches the solve only
   through view-to-view tie points. The overhead's coarser scale (~70 µm/px,
@@ -167,7 +167,7 @@ tie point there, and neither said so above a warning:
   none of the distortion that displaces the frame edges, where every overlap
   is. On Cr07 the cut kept none of 1384 tracks between the two views QA found
   10.5 px apart, and 71% of tracks observed near the corners against 95% near
-  the centre. Both cuts are now loose (16 px, `--tie-max-px`); `adjust`
+  the center. Both cuts are now loose (16 px, `--tie-max-px`); `adjust`
   solves once with f and the principal point held, re-triangulates every
   track under that solve's poses and distortion, and cuts at 4 px
   (`--tie-final-px`) before the joint solve proper.
@@ -370,7 +370,7 @@ joint pose that point the same way, inside a region whose tie points fit.
 
 Agreement with the IR940 texture is **circular** -- that texture is what the
 views were registered to -- so it shows convergence, not accuracy. It is
-reported, labelled as such, and gates nothing.
+reported, labeled as such, and gates nothing.
 
 Agreement with the overhead 940 image is **partly independent**. The overhead
 pose is a separate solve, and here it supplies only the prior; the emitted pose
@@ -466,9 +466,9 @@ Two changes to existing code are unavoidable, both additive:
 
 1. **`localize_core`.** The `localize_*` sources compile straight into the
    `pgs-localize` executable today. They move into a static library both targets
-   link. A build change, not a behaviour change.
+   link. A build change, not a behavior change.
 2. **The texture-validity mask** becomes a field of the renderer's output.
-   `pgs-localize` does not consume it, so its behaviour -- and every number in
+   `pgs-localize` does not consume it, so its behavior -- and every number in
    ADR 0011, measured without it -- is unchanged. `--self-test` covers the
    renderer either way.
 
@@ -522,8 +522,8 @@ Each phase depends on the one before it unless noted.
    through the `openmvg.py` wrappers; the C++ tool driven per set; per-view
    resume; batch retexture; the manifest of Decision 7.
 6. **QA.** Overlap consistency between hand-held views; the overhead
-   comparison, labelled partly independent; the reconstruction's floor in every
-   report; the circular check reported and labelled.
+   comparison, labeled partly independent; the reconstruction's floor in every
+   report; the circular check reported and labeled.
 7. **Tests, build and docs.** stdlib tests that skip without the binary, in the
    pattern `tests/` already uses; the CMake option; whether the published image
    turns it on; a CLAUDE.md section. This ADR's status updated from what the

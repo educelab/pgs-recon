@@ -271,5 +271,5 @@ def combined_mesh(output: Path) -> Path:
 
 
 def qa_report(output: Path) -> Path:
-    """Every view's measured misregistration, labelled for independence."""
+    """Every view's measured misregistration, labeled for independence."""
     return output / 'qa' / 'report.json'

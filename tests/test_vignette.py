@@ -27,10 +27,10 @@ H, W = 600, 800
 CORNERS = ((0, 0), (0, W - 1), (H - 1, 0), (H - 1, W - 1))
 
 
-def lens(radius=420, grey=150):
-    """A plain scene through a lens dark beyond ``radius`` from the centre."""
+def lens(radius=420, gray=150):
+    """A plain scene through a lens dark beyond ``radius`` from the center."""
     y, x = np.mgrid[0:H, 0:W]
-    img = np.full((H, W), grey, np.uint8)
+    img = np.full((H, W), gray, np.uint8)
     img[np.hypot(x - W / 2, y - H / 2) > radius] = 10
     return img
 

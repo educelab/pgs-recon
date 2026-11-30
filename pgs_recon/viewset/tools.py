@@ -52,7 +52,7 @@ def position_map(calibration: Path, mesh: Path, output: Path,
 
     ``output`` is a ``.npy`` of H x W x 3 float32, NaN where no surface was hit
     (the renderer's own convention, ``localize_render.hpp``).
-    ``output_image`` also writes the rendered texture, 8-bit grey: an undistorted
+    ``output_image`` also writes the rendered texture, 8-bit gray: an undistorted
     pinhole image of the mesh, which is what a virtual overhead is
     (:mod:`.overhead`) and what a view is compared against
     (:mod:`.field`).

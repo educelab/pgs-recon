@@ -130,11 +130,11 @@ struct Render {
   /// fill's edge against real texture is a high-contrast line no photograph
   /// shows, so a caller detecting features on @ref gray masks with this (ADR
   /// 0013 Decision 2). `pgs-localize` does not consume it, which keeps its
-  /// measured behaviour (ADR 0011) unchanged.
+  /// measured behavior (ADR 0011) unchanged.
   ///
   /// Not yet covered: a texel that *is* sampled but holds an atlas's empty
-  /// colour -- a face OpenMVS gave UVs to but no view saw. That needs the
-  /// colour before the greyscale conversion `ReadMeshBundle` does.
+  /// color -- a face OpenMVS gave UVs to but no view saw. That needs the
+  /// color before the grayscale conversion `ReadMeshBundle` does.
   cv::Mat textured;
   /// Per-pixel world XYZ, CV_32FC3, NaN where no surface was hit. NaN and not
   /// zero: a valid sample at the origin has to be distinguishable from a miss.

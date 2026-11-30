@@ -156,9 +156,9 @@ class TestPgsLocalize(unittest.TestCase):
 
     def test_recovers_the_true_pose(self):
         report = json.loads((self.localize('pose') / 'report.json').read_text())
-        centre = np.array(report['pose']['center_cm'])
-        self.assertLess(np.linalg.norm(centre - self.truth.C), 0.1,
-                        f'solved {centre}, truth {self.truth.C}')
+        center = np.array(report['pose']['center_cm'])
+        self.assertLess(np.linalg.norm(center - self.truth.C), 0.1,
+                        f'solved {center}, truth {self.truth.C}')
         self.assertLess(report['heldout']['rms_px'], 1.0)
         self.assertEqual(report['gates']['worst'], 'pass')
 
@@ -290,9 +290,9 @@ class TestLocalizeJoint(unittest.TestCase):
         report = json.loads((d / 'report.json').read_text())
         self.assertEqual(report['status'], 'done')
 
-        centre = np.array(report['pose']['center'])
-        self.assertLess(np.linalg.norm(centre - self.handheld.C), 0.2,
-                        f'solved {centre}, truth {self.handheld.C}')
+        center = np.array(report['pose']['center'])
+        self.assertLess(np.linalg.norm(center - self.handheld.C), 0.2,
+                        f'solved {center}, truth {self.handheld.C}')
         self.assertTrue(report['heldout']['ok'])
         self.assertLess(report['heldout']['rms_px'], 1.5)
 
@@ -324,7 +324,7 @@ class _AdjustFixture(unittest.TestCase):
     #: The camera the views were taken with.
     TRUE_K = dict(f=1600.0, cx=403.0, cy=297.0, k=(-0.05, 0.0, 0.0))
     #: The K they are localized with: focal 5% long, principal point off,
-    #: distortion unknown -- what an EXIF focal and an image centre give.
+    #: distortion unknown -- what an EXIF focal and an image center give.
     START = dict(f=1680.0, cx=411.0, cy=290.0, k=(0.0, 0.0, 0.0))
 
     @classmethod
@@ -728,7 +728,7 @@ class TestPipelineVirtualOverhead(_AdjustFixture):
         # that view's image up to one uniform shift: the views agree, so there
         # are no seams. The shift itself is not asserted. The renderer casts
         # each pixel's ray through ``u + 0.5`` while OpenMVS writes texels at
-        # integer centres, so an OpenMVS texture renders back offset by up to
+        # integer centers, so an OpenMVS texture renders back offset by up to
         # half a pixel however right it is.
         stem = Path(self.names[1]).stem
         render = self.dir / 'combined_render.png'
@@ -771,8 +771,8 @@ class TestSceneConventions(unittest.TestCase):
         rows, cols = np.mgrid[0:600:37, 0:800:41]
         X = pts[rows.ravel(), cols.ravel()]
         uv = scene.project(view, X)
-        centres = np.stack([cols.ravel() + 0.5, rows.ravel() + 0.5], 1)
-        self.assertLess(np.abs(uv - centres).max(), 1e-6)
+        centers = np.stack([cols.ravel() + 0.5, rows.ravel() + 0.5], 1)
+        self.assertLess(np.abs(uv - centers).max(), 1e-6)
 
 
 if __name__ == '__main__':

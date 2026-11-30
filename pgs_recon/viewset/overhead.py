@@ -22,7 +22,7 @@ MARGIN = 1.05
 
 #: Camera height above the mesh's top, in the mesh's units. Large against a
 #: plate's relief, so the render is near-orthographic; 150 is what CR04 was
-#: localized through, in its units (apparently centimetres).
+#: localized through, in its units (apparently centimeters).
 STANDOFF = 150.0
 
 #: Render width in pixels: about twice a hand-held view's 3072, so the prior
@@ -83,7 +83,7 @@ def calibration(bounds: Bounds, image_name: str, width: int = WIDTH,
         raise ValueError(f'degenerate footprint: {bounds}')
     height = int(round(width * half_y / half_x))
     focal = (width / 2) * STANDOFF / half_x
-    centre = [(bounds.xmin + bounds.xmax) / 2,
+    center = [(bounds.xmin + bounds.xmax) / 2,
               (bounds.ymin + bounds.ymax) / 2,
               bounds.zmax + STANDOFF]
     return {
@@ -103,6 +103,6 @@ def calibration(bounds: Bounds, image_name: str, width: int = WIDTH,
                 'disto_k3': [0.0, 0.0, 0.0]}}}}],
         'extrinsics': [{'key': 0, 'value': {
             'rotation': [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
-            'center': centre}}],
+            'center': center}}],
         'structure': [], 'control_points': [],
     }

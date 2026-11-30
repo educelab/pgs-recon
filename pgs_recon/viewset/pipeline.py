@@ -35,10 +35,10 @@ from pgs_recon.viewset.inputs import (Overhead, PlateInputs, Prior, Reference,
 logger = logging.getLogger(__name__)
 
 #: OpenMVS ``--empty-color`` for faces no rig camera saw. Magenta, because the
-#: IR reference texture is grey and so a chromatic texel can only be empty --
+#: IR reference texture is gray and so a chromatic texel can only be empty --
 #: which is what lets the renderer's validity mask (ADR 0013 Decision 2) find
-#: them *before* the render is converted to grey, where magenta would be an
-#: ordinary mid-grey. 0xFF00FF reads the same in RGB and BGR order.
+#: them *before* the render is converted to gray, where magenta would be an
+#: ordinary mid-gray. 0xFF00FF reads the same in RGB and BGR order.
 EMPTY_COLOR = 0xFF00FF
 
 #: OpenMVG's ``-c`` for ``pinhole_radial_k3``: the lens has visible edge

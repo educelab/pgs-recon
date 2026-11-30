@@ -5,7 +5,7 @@ The view's image is undistorted with its calibration's K, the reference mesh is
 rendered at its calibration's pose (``position-map --output-image``: an
 undistorted pinhole render), and the two are phase-correlated on a grid of
 tiles. The tile shifts are then fitted with a translation, a scale about the
-image centre, and a radial ``r^3`` term -- the three things a wrong pose or a
+image center, and a radial ``r^3`` term -- the three things a wrong pose or a
 wrong K leaves behind -- and what the fit cannot explain is the floor the mesh
 and the texture set.
 
@@ -48,7 +48,7 @@ DRAW_SCALE = 0.33
 
 
 def undistort(calibration: Path, image: Path) -> np.ndarray:
-    """``image`` in 8-bit grey, undistorted with ``calibration``'s intrinsic.
+    """``image`` in 8-bit gray, undistorted with ``calibration``'s intrinsic.
 
     openMVG's ``pinhole_radial_k3`` is OpenCV's model with ``k1, k2, k3`` and
     no tangential terms. The output keeps the same K, so it lines up with a
@@ -128,7 +128,7 @@ def measure(query: np.ndarray, render: np.ndarray,
     residual = np.linalg.norm((b - A @ p).reshape(-1, 2), axis=1)
 
     zones = {}
-    for name, sel in (('centre', radius < R / 3),
+    for name, sel in (('center', radius < R / 3),
                       ('middle', (radius >= R / 3) & (radius < 2 * R / 3)),
                       ('edge', radius >= 2 * R / 3)):
         if sel.any():

@@ -3,7 +3,7 @@
 A textured plane at z = 0 and pinhole views of it rendered by inverse
 ray-casting onto that plane. The plane is what makes the rendering exact
 without any renderer of our own: nothing here shares code with the tools under
-test, only the conventions they document -- pixel centres at +0.5, OBJ ``vt``
+test, only the conventions they document -- pixel centers at +0.5, OBJ ``vt``
 bottom-left, a camera file's ``pose`` world-to-camera.
 
 Not a test module (no ``test_`` prefix): the tests that use it import it.
@@ -20,7 +20,7 @@ HALF = 50.0
 
 
 class View(NamedTuple):
-    """A camera: world-to-camera ``R``, centre ``C``, square pixels, and
+    """A camera: world-to-camera ``R``, center ``C``, square pixels, and
     openMVG's ``pinhole_radial_k3`` distortion ``k`` (zero by default)."""
     R: np.ndarray
     C: np.ndarray
@@ -103,7 +103,7 @@ def write_plane(out: Path, texture: np.ndarray, grid: int = 20) -> Path:
 
 
 def plane_points(view: View) -> np.ndarray:
-    """World point on z = 0 behind every pixel centre, (H, W, 3); NaN where
+    """World point on z = 0 behind every pixel center, (H, W, 3); NaN where
     the ray misses the plane's extent."""
     u, v = np.meshgrid(np.arange(view.width) + 0.5,
                        np.arange(view.height) + 0.5)

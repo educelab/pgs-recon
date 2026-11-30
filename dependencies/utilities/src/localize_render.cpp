@@ -505,7 +505,7 @@ auto pgs::localize::SelfTestRender(std::ostream& os) -> bool
 
     // The texture mask. Every face here has UVs and a chart, so the mask must
     // be exactly the hit set: 255 on the surface, 0 at a miss. Half the focal
-    // shrinks the plane to the centre of the frame, so the border misses.
+    // shrinks the plane to the center of the frame, so the border misses.
     {
       Camera wide = cam;
       wide.fx = wide.fy = 500.0;

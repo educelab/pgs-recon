@@ -22,7 +22,7 @@
  *     divergence that checks the no-movement assumption (Decision 5).
  *   - **qa**: how far each view's image sits from where its calibration says,
  *     measured against the other views, the overhead, and the reference
- *     texture, each labelled for how independent it is (Decision 6).
+ *     texture, each labeled for how independent it is (Decision 6).
  *
  * Everything here is built from `localize_core`, the code `pgs-localize` runs
  * and ADR 0011 measured; this file is orchestration over it. The command line
@@ -265,7 +265,7 @@ auto positionMap(const std::vector<std::string>& argv) -> int
     ("mesh", po::value<std::string>(), "the mesh to render. Its texture is unused: only positions are kept")
     ("output", po::value<std::string>(), "H x W x 3 float32 .npy of world positions, NaN where no surface was hit")
     ("sfm-transform", po::value<std::string>(), "4x4 .npy change of frame applied to the calibration's scene at load, as pgs-localize applies it to a sparse scene")
-    ("output-image", po::value<std::string>(), "also write the rendered texture, 8-bit grey, black where nothing textured was hit. With a calibration made for a virtual camera, this and --output are a reference image the mesh supplies on its own -- a virtual overhead")
+    ("output-image", po::value<std::string>(), "also write the rendered texture, 8-bit gray, black where nothing textured was hit. With a calibration made for a virtual camera, this and --output are a reference image the mesh supplies on its own -- a virtual overhead")
     ("threads", po::value<int>()->default_value(0), "renderer threads; 0 uses all")
   ;
   // clang-format on
@@ -649,7 +649,7 @@ auto view(const std::vector<std::string>& argv) -> int
     auto corrs = loc::CorrespondFromReference(
         overhead, overheadFeatures, qNorm, *qRegions, priorOpts,
         trial.matches);
-    // Back into the full-resolution query's pixels, centres to centres.
+    // Back into the full-resolution query's pixels, centers to centers.
     for (auto& c : corrs) {
       c.uv = ((c.uv.array() + 0.5) / s - 0.5).matrix();
     }

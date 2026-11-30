@@ -30,7 +30,7 @@ from typing import Dict, Iterable, List, NamedTuple, Sequence, Tuple
 import cv2
 import numpy as np
 
-#: 8-bit grey level below which a smoothed pixel counts as vignette.
+#: 8-bit gray level below which a smoothed pixel counts as vignette.
 DARK = 60
 
 #: Side of the square the vignette is grown by, in pixels.
@@ -55,7 +55,7 @@ SPLIT_MIN_PX = 10.0
 AGREE = 0.7
 
 
-def read_grey(image: Path) -> np.ndarray:
+def read_gray(image: Path) -> np.ndarray:
     img = cv2.imread(str(image), cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise ValueError(f'cannot read {image}')
@@ -75,7 +75,7 @@ def raw_vignette(img: np.ndarray) -> np.ndarray:
 
 def corner_reaches(raw: np.ndarray) -> Tuple[float, float, float, float]:
     """How far ``raw`` reaches in from each corner along its diagonal toward the
-    centre, in pixels: top-left, top-right, bottom-left, bottom-right. Zero for
+    center, in pixels: top-left, top-right, bottom-left, bottom-right. Zero for
     a corner that is not vignette at all."""
     h, w = raw.shape
     steps = max(h, w) // 2
@@ -110,9 +110,9 @@ def group_by_reach(reaches: Sequence[Sequence[float]],
     groups: List[List[int]] = []
     for i in order:
         for g in groups:
-            centre = np.median([reaches[j] for j in g], axis=0)
-            tolerance = max(split * float(np.median(centre)), split_min_px)
-            if _reach_distance(reaches[i], centre) <= tolerance:
+            center = np.median([reaches[j] for j in g], axis=0)
+            tolerance = max(split * float(np.median(center)), split_min_px)
+            if _reach_distance(reaches[i], center) <= tolerance:
                 g.append(i)
                 break
         else:
@@ -156,7 +156,7 @@ def grow(raw: np.ndarray) -> np.ndarray:
 
 def vignette_mask(image: Path) -> np.ndarray:
     """One image's own mask, decided by that image alone."""
-    return grow(raw_vignette(read_grey(image)))
+    return grow(raw_vignette(read_gray(image)))
 
 
 class GroupMask(NamedTuple):
@@ -181,7 +181,7 @@ def vignette_masks(images: Sequence[Path],
     shapes: List[Tuple[int, int]] = []
     reaches: List[Tuple[float, ...]] = []
     for image in images:
-        raw = raw_vignette(read_grey(image))
+        raw = raw_vignette(read_gray(image))
         packed.append(np.packbits(raw, axis=None))
         shapes.append(raw.shape)
         reaches.append(corner_reaches(raw))
