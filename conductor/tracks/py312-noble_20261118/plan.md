@@ -7,9 +7,9 @@
 
 ## Overview
 
-Four phases, one branch, one MR. Python first, because it can be checked in
+Five phases, one branch, one MR. Python first, because it can be checked in
 seconds without images. Then infrastructure, then the Apptainer removal, then
-docs. Phase verifications are automated checks. Manual sign-off happens once, at
+docs, then the educelab-imgproc 0.7 bump, the one deliberate behaviour change. Phase verifications are automated checks. Manual sign-off happens once, at
 track completion (per `workflow.md`).
 
 ## Phase 1: Python 3.12
@@ -97,6 +97,28 @@ track completion (per `workflow.md`).
 
 - [ ] Re-run the Phase 2 grep over `README.md CLAUDE.md conductor/` (excluding
       this track's own files).
+
+## Phase 5: educelab-imgproc 0.7 and `pgs-convert` JPEG fidelity (#29)
+
+Depends on Phase 2: 0.7 needs Python ≥ 3.11, which only the 24.04 image has.
+
+### Tasks
+
+- [ ] Task 5.1: `requirements.txt` → `educelab-imgproc>=0.7`.
+- [ ] Task 5.2: `pgs-convert`: `subsampling=0` for JPEG output.
+- [ ] Task 5.3: `pgs-convert`: record the `educelab-imgproc` version in the
+      output `metadata.json`; make the failure path add `failed` to
+      `meta['conversion']` instead of replacing it.
+- [ ] Task 5.4: `docs/migrating-to-2.0.md`: downstream migration section and
+      checklist items, per the spec's Technical Notes.
+- [ ] Task 5.5: Close #29, linking the MR and educelab/educelab-imgproc#1.
+
+### Verification
+
+- [ ] In the 24.04 image, `pip show educelab-imgproc` is ≥ 0.7.
+- [ ] A `pgs-convert` JPEG reports 4:4:4
+      (`exiftool -YCbCrSubSampling` → `YCbCr4:4:4 (1 1)`), and the output
+      `metadata.json` carries the imgproc version.
 
 ## Final Verification
 

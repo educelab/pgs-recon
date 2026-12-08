@@ -56,6 +56,19 @@ no longer used: cluster `.sif`s are pulled from `ghcr.io/educelab/pgs-recon`.
 4. **Docs**: README, `CLAUDE.md`, `conductor/tech-stack.md` updated for 3.12,
    24.04, the CUDA 12.8-only matrix (needs NVIDIA driver ≥ 570), and the new
    script location.
+5. **educelab-imgproc 0.7 and `pgs-convert` JPEG fidelity (closes #29)**
+   - `requirements.txt`: `educelab-imgproc>=0.7`. 0.7 requires Python ≥ 3.11,
+     so it cannot land before this track: on today's 22.04 images (3.10) pip
+     silently resolves 0.6.0.
+   - `pgs-convert`: pass `subsampling=0` (4:4:4) on JPEG output. Rounding when
+     narrowing comes from 0.7's `as_dtype` (educelab/educelab-imgproc#1); no
+     local `to_uint8` needed.
+   - `pgs-convert`: record the `educelab-imgproc` version in the output
+     `metadata.json` beside `enhancements`, so a converted dataset says which
+     semantics produced it. The failure path currently *replaces*
+     `meta['conversion']`; it must add to it instead.
+   - `docs/migrating-to-2.0.md`: a section for downstream apps (Technical
+     Notes below). Downstream repos are not edited by this track.
 
 ## Success Criteria
 
@@ -72,6 +85,10 @@ no longer used: cluster `.sif`s are pulled from `ghcr.io/educelab/pgs-recon`.
 - [ ] Docker image builds on 24.04 (CPU, and CUDA 12.8) and its utilities'
       `--self-test`s pass.
 - [ ] GitLab pipeline green, including `test:in-image` and `test:dependencies`.
+- [ ] The image carries `educelab-imgproc` ≥ 0.7; `pgs-convert` writes 4:4:4
+      JPEGs and records the imgproc version; #29 is closed.
+- [ ] `docs/migrating-to-2.0.md` tells downstream apps what moved in
+      `pgs-convert`'s output and how to re-tune `-shadows-highlights`.
 
 ## Risks
 
@@ -84,6 +101,10 @@ no longer used: cluster `.sif`s are pulled from `ghcr.io/educelab/pgs-recon`.
   Document the requirement.
 - **Typing rewrite is broad:** mechanical, but touches ~15 modules. Behaviour
   must not change. The test suite is the guard.
+- **imgproc 0.7 changes `pgs-convert` pixels**, deliberately. The rounding
+  shift is ≤ 1 code; `-shadows-highlights` moves by up to ~100 codes and runs
+  ~1.75x slower, and acquisition-workflow's primary-band default uses it. This
+  is the one item in the track that is *meant* to change behaviour.
 
 ## Dependencies
 
@@ -103,6 +124,52 @@ None.
   Update it if it's still live, otherwise leave it.
 - `stages.py:732` mentions an "Apptainer mount" as a scenario. That's still
   valid (runtime, not build) and stays.
+
+### What imgproc 0.7 changes in `pgs-convert` output (measured 2026-12-08)
+
+0.6.0 vs 0.7.0 through `parse_and_build` + `as_dtype(uint8)`, on the 16-bit Lab
+colorchecker composite and a 46 MP capture:
+
+| Chain | mean Δ | max Δ | px > 2 codes |
+|---|---|---|---|
+| no enhancements | +0.55 | 1 | 0% |
+| acquisition-workflow IR940 default | +0.38–0.46 | 1 | 0% |
+| primary default minus `-shadows-highlights` | +0.41–0.45 | 1 | 0% |
+| primary default (`-shadows-highlights=.5,0`) | −0.38 | 102 | 18.6% |
+
+Every other command (curves, gamma, brightness-contrast, exposure, shadows,
+clahe, clip, sharpen, stretch, pstretch, normalize) is unchanged but for
+formatting. `shadows_highlights` changed three ways:
+
+1. Default `sigma` 1 → 25: it was effectively a global curve, now it is local.
+2. The Gaussian blur no longer smears across the channel axis
+   (`channel_axis=-1`).
+3. The chroma-correction sign fix, which changes negative shadow gains and
+   positive highlight gains.
+
+The old output is not reachable from 0.7. With `sigma=1` forced it still
+differs by up to 25 codes (point 2), and the command parser takes at most
+`SHADOWS,HIGHLIGHTS,COMPRESS`, so `sigma` is not settable from `pgs-convert`
+anyway.
+
+### Migration section to write
+
+For downstream apps (acquisition-workflow's `--convert-args` defaults,
+pgs-scan's `spectral_imaging.export` parity):
+
+- Expect every converted image to shift by ≤ 1 code (rounding, not
+  truncation), and JPEGs to be 4:4:4. pgs-scan's export already does both,
+  so the two are identical again.
+- Re-tune any `-shadows-highlights` setting by eye; there is no setting that
+  reproduces the old output, which came from two bugs. `-tone-srgb` (new in
+  0.7) is a candidate replacement where the chain has already been
+  gamma-encoded, as acquisition-workflow's primary chain has by that point.
+  Its closeness is untested.
+- Expect `-shadows-highlights` to cost ~1.75x what it did (8.7 s → 15.3 s per
+  46 MP image).
+- Read the recorded imgproc version to tell pre- and post-0.7 conversions
+  apart; a dataset without it was converted with ≤ 0.6.
+- Add the matching items to the doc's "Checklist for an orchestrator".
 
 ---
 
