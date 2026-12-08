@@ -1,6 +1,7 @@
 # Implementation Plan: Python 3.12 and Ubuntu 24.04; retire Apptainer definitions
 
 **Track ID:** py312-noble_20261118
+**Issue:** #30
 **Spec:** [spec.md](./spec.md)
 **Created:** 2026-11-18
 **Status:** [ ] Not Started
@@ -127,6 +128,8 @@ Depends on Phase 2: 0.7 needs Python ≥ 3.11, which only the 24.04 image has.
 - [ ] GitLab MR pipeline green, including `test:in-image` and `test:dependencies`.
 - [ ] User sign-off: the 24.04 image runs a `pgs-recon` job on a representative
       capture set (cluster `.sif` built via `docker://`).
+- [ ] User sign-off: the 24.04 CUDA 12.8 image completes `refine` on a capture
+      set that reproduced #14's RefineMesh overflow.
 - [ ] Ready for review (non-trivial → review required).
 
 ---

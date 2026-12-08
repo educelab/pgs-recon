@@ -1,6 +1,7 @@
 # Track: Python 3.12 and Ubuntu 24.04; retire Apptainer definitions
 
 **ID:** py312-noble_20261118
+**Issue:** #30
 **Status:** Pending
 
 ## Documents

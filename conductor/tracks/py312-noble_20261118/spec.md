@@ -1,6 +1,7 @@
 # Specification: Python 3.12 and Ubuntu 24.04; retire Apptainer definitions
 
 **Track ID:** py312-noble_20261118
+**Issue:** #30
 **Type:** Chore
 **Created:** 2026-11-18
 **Status:** Draft
@@ -97,6 +98,11 @@ no longer used: cluster `.sif`s are pulled from `ghcr.io/educelab/pgs-recon`.
   this risk. The CUDA 12.8 + 24.04 combination is new.
 - **Noble packages:** names in the apt list may differ. The libpng/libtiff
   both-or-neither rule still applies (`BuildOpenMVG.cmake`).
+- **RefineMesh overflow on 24.04 (#14):** a user's CUDA 12.8 image built on
+  24.04 hit a buffer overflow in RefineMesh on two datasets; the same image
+  rebuilt on 22.04, and the 12.4/22.04 image, did not. #14 was closed with no
+  recorded fix, and this track ships exactly that combination as the only CUDA
+  image. Sign-off must include a refine run on the 24.04 CUDA image.
 - **CUDA driver:** 12.8 needs driver ≥ 570. The cluster is confirmed fine.
   Document the requirement.
 - **Typing rewrite is broad:** mechanical, but touches ~15 modules. Behaviour
