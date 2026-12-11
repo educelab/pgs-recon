@@ -576,6 +576,23 @@ class TestTools(unittest.TestCase):
         i = argv.index('--divergence-px')
         self.assertEqual(argv[i + 1], '4.0')
 
+    def test_adjust_passes_the_tilt_check(self):
+        argv = self.call(
+            tools.adjust, calibrations=[Path('a.json')],
+            correspondences=[Path('a.npy')],
+            output_calibrations=[Path('A.json')],
+            output_scene=Path('s.json'), output_camera=Path('k.txt'),
+            report=Path('r.json'), tilt_max_deg=0.0)
+        i = argv.index('--tilt-max-deg')
+        self.assertEqual(argv[i + 1], '0.0')
+
+    def test_qa_grades_tilt_only_when_told(self):
+        base = dict(calibrations=[Path('a.json')], mesh=Path('m.obj'),
+                    report=Path('r.json'))
+        self.assertNotIn('--tilt-max-deg', self.call(tools.qa, **base))
+        argv = self.call(tools.qa, tilt_max_deg=3.0, **base)
+        self.assertEqual(argv[argv.index('--tilt-max-deg') + 1], '3.0')
+
     def test_adjust_refuses_mismatched_counts(self):
         with self.assertRaisesRegex(ValueError, 'one each per view'):
             tools.adjust(calibrations=[Path('a')], correspondences=[],
@@ -1076,6 +1093,86 @@ class TestAdjustViews(unittest.TestCase):
         self.assertEqual(self.adjust().call_count, 0)
         self.assertEqual(self.adjust(divergence_px=4.0).call_count, 1)
         self.assertEqual(self.adjust(divergence_px=4.0).call_count, 0)
+
+    def test_a_stated_tilt_check_reaches_adjust_and_redoes_it(self):
+        self.adjust()
+        adjust = self.adjust(tilt_max_deg=5.0)
+        self.assertEqual(adjust.call_args.kwargs['tilt_max_deg'], 5.0)
+        self.assertEqual(self.meta['joint']['inputs']['options']
+                         ['tilt_max_deg'], 5.0)
+        self.assertEqual(self.adjust(tilt_max_deg=5.0).call_count, 0)
+
+    def test_an_unstated_tilt_check_leaves_adjusts_default(self):
+        adjust = self.adjust()
+        self.assertIsNone(adjust.call_args.kwargs['tilt_max_deg'])
+        self.assertNotIn('tilt_max_deg',
+                         self.meta['joint']['inputs']['options'])
+
+    def test_views_held_at_the_median_tilt_are_named(self):
+        report = layout.joint_report(self.output)
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps({
+            'tilt': {'checked': True, 'max_deg': 3.0, 'held': 1},
+            'views': [{'image': '/h/x04y01.png', 'tilt_free_deg': 22.36,
+                       'tilt_held': True},
+                      {'image': '/h/x04y02.png', 'tilt_free_deg': 0.4,
+                       'tilt_held': False}]}))
+        with self.assertLogs(pipeline.logger, 'WARNING') as logs:
+            self.adjust()
+        self.assertIn('x04y01.png (22.4 deg)', logs.output[0])
+        self.assertNotIn('x04y02', logs.output[0])
+
+
+@unittest.skipIf(pipeline is None, 'pgs_recon.viewset.pipeline does not import')
+class TestQaTilt(unittest.TestCase):
+    """QA grades tilt against adjust's threshold only when adjust checked it:
+    a set tilted on purpose would otherwise fail."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.output = Path(self._d.name)
+        f = layout.view_adjusted_calibration(self.output, 'a')
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('x')
+        self.mesh = self.output / 'm.obj'
+        self.mesh.write_text('x')
+        self.meta = {'views': {}}
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def joint(self, checked):
+        report = layout.joint_report(self.output)
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps(
+            {'tilt': {'checked': checked, 'max_deg': 3.0}}))
+
+    def qa(self, tilt=()):
+        def fake(calibrations, mesh, report, **kw):
+            report.write_text(json.dumps({
+                'pairs': [], 'overhead': [], 'tilt': list(tilt),
+                'worst': 'fail' if tilt else 'pass'}))
+        strategy = inputs.Strategy(Reference.RIG_IR940, Prior.VIRTUAL_OVERHEAD,
+                                   ())
+        with mock.patch.object(pipeline.tools, 'qa', side_effect=fake) as qa:
+            pipeline.qa_views(plate(mesh=self.mesh), strategy, self.mesh,
+                              ['a'], self.output, pipeline.Options(),
+                              self.meta, self.output / 'manifest.json')
+        return qa
+
+    def test_a_checked_set_is_graded_at_adjusts_threshold(self):
+        self.joint(True)
+        self.assertEqual(self.qa().call_args.kwargs['tilt_max_deg'], 3.0)
+
+    def test_an_unchecked_set_is_not_graded(self):
+        self.joint(False)
+        self.assertIsNone(self.qa().call_args.kwargs['tilt_max_deg'])
+
+    def test_a_failed_tilt_is_logged(self):
+        self.joint(True)
+        with self.assertLogs(pipeline.logger, 'ERROR') as logs:
+            self.qa([{'view': 'x04y01.png', 'deg': 22.36, 'grade': 'fail'}])
+        self.assertIn('x04y01.png: 22.4 deg', logs.output[0])
 
 
 if __name__ == '__main__':

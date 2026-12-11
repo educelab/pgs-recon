@@ -19,7 +19,9 @@
  *     correspondences.
  *   - **adjust**: one shared intrinsic, every pose, mesh points fixed, tie
  *     points free (Decision 4), with the focal cost curve and the per-view
- *     divergence that checks the no-movement assumption (Decision 5).
+ *     divergence that checks the no-movement assumption and, on a near-nadir
+ *     set, the tilt check that holds a view tilted away from the rest
+ *     (Decision 5).
  *   - **qa**: how far each view's image sits from where its calibration says,
  *     measured against the other views, the overhead, and the reference
  *     texture, each labeled for how independent it is (Decision 6).
@@ -949,6 +951,14 @@ constexpr double kLossPx = 2.0;
 /// 161 px and made an overlapping pair worse (ADR 0013 Decision 4).
 constexpr double kFlatRise = 0.25;
 
+/// How far, in degrees, a view of a near-nadir set may end from the set's
+/// median optical axis before adjust holds it there, and QA fails it. Across
+/// the joint solves of 70 PHerc118 crops, every view within 2.6 degrees of its
+/// set's median axis looked like its neighbors; past that the views were few
+/// and far apart, 3.2 to 22 degrees, and the 22 (Cr08 0800-40-b x04y01) is
+/// what warped that crop's combined texture (ADR 0013 Decision 5).
+constexpr double kTiltMaxDeg = 3.0;
+
 /// KParams indices, for holding parts of K in a solve.
 constexpr int kF = 0, kCx = 1, kCy = 2, kK2 = 4, kK3 = 5;
 
@@ -1006,6 +1016,58 @@ struct TieCost {
     return true;
   }
 };
+
+/// Holds a view's optical axis, in the world, at a given direction: the
+/// residual is the difference of unit vectors, scaled by @p weight. Rotation
+/// about the axis and the camera's position stay free.
+struct AxisPrior {
+  double axis[3];
+  double weight;
+  template <typename T>
+  auto operator()(const T* pose, T* r) const -> bool
+  {
+    // The pose rotates world into camera; its inverse takes the camera's +Z
+    // into the world.
+    const T inverse[3] = {-pose[0], -pose[1], -pose[2]};
+    const T z[3] = {T(0.0), T(0.0), T(1.0)};
+    T world[3];
+    ceres::AngleAxisRotatePoint(inverse, z, world);
+    for (int i = 0; i < 3; ++i) {
+      r[i] = T(weight) * (world[i] - T(axis[i]));
+    }
+    return true;
+  }
+};
+
+/// A pose's optical axis in the world, unit length.
+auto OpticalAxis(const PoseParams& p) -> Eigen::Vector3d
+{
+  Eigen::Matrix3d R;
+  ceres::AngleAxisToRotationMatrix(p.data(), R.data());
+  return R.row(2).transpose().normalized();
+}
+
+/// The component-wise median of @p poses' optical axes, normalized: the
+/// direction most of a set looks in, which an outlier or two cannot move.
+auto MedianAxis(const std::vector<PoseParams>& poses) -> Eigen::Vector3d
+{
+  Eigen::Vector3d m;
+  for (int c = 0; c < 3; ++c) {
+    std::vector<double> v;
+    for (const auto& p : poses) {
+      v.push_back(OpticalAxis(p)[c]);
+    }
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    m[c] = v[v.size() / 2];
+  }
+  return m.normalized();
+}
+
+/// The angle, in degrees, between two unit directions.
+auto AngleDeg(const Eigen::Vector3d& a, const Eigen::Vector3d& b) -> double
+{
+  return std::atan2(a.cross(b).norm(), a.dot(b)) * 180.0 / M_PI;
+}
 
 auto PoseToParams(const geo::Pose3& pose) -> PoseParams
 {
@@ -1273,12 +1335,26 @@ auto FreeJson(const std::vector<int>& held) -> std::string
  *
  * @param held the parts of K (KParams indices) held at @p sol's values; all
  *        six is a fixed K
+ * @param axisHeld views whose optical axis is held at @p axis (the tilt
+ *        check); empty holds none
  */
 auto Solve(const std::vector<ViewInput>& views,
            const std::vector<Track>& tracks, Solution sol,
-           const std::vector<int>& held, const int threads) -> Solution
+           const std::vector<int>& held, const int threads,
+           const std::vector<std::size_t>& axisHeld = {},
+           const Eigen::Vector3d& axis = Eigen::Vector3d::UnitZ()) -> Solution
 {
   ceres::Problem problem;
+  // A weight of one focal length per unit of axis error -- about f pixels per
+  // radian -- makes a degree of tilt cost hundreds of pixels against anchors
+  // and ties that each cost a few: the axis is held, while the view's turn
+  // about it and its position are left to the data.
+  for (const auto i : axisHeld) {
+    problem.AddResidualBlock(
+        new ceres::AutoDiffCostFunction<AxisPrior, 3, 6>(
+            new AxisPrior{{axis[0], axis[1], axis[2]}, sol.k[kF]}),
+        nullptr, sol.poses[i].data());
+  }
   for (std::size_t i = 0; i < views.size(); ++i) {
     for (const auto& a : views[i].anchors) {
       problem.AddResidualBlock(
@@ -1335,6 +1411,7 @@ auto adjust(const std::vector<std::string>& argv) -> int
     ("tie-max-px", po::value<double>()->default_value(16.0, "16"), "first cut: how far a tie may reproject, under the mesh-only poses and the starting K, and still enter the first solve. Loose, because those poses carry the misregistration the ties are there to correct")
     ("tie-final-px", po::value<double>()->default_value(4.0, "4"), "second cut: every track is re-triangulated under the first solve's poses and distortion, and kept only within this")
     ("divergence-px", po::value<double>()->default_value(1.0, "1"), "a view whose anchors reproject this much worse under the joint solve than under its own mesh-only one is divergent: its mesh-only calibration is emitted instead (ADR 0013 Decision 5). Provisional. On PHerc 118 it does more harm than good: it fires on the tie points' correction, not on movement, and keeps the misregistered pose. A large value such as 1000 turns it off")
+    ("tilt-max-deg", po::value<double>()->default_value(kTiltMaxDeg, "3"), "when the focal cost curve is flat -- a near-nadir set, where a view's tilt trades against its position and is barely determined -- a view whose optical axis ends this far from the set's median axis is re-solved with its axis held at the median, and emitted at that pose, whatever the divergence gate says. A set whose focal the curve determines is tilted on purpose and is never checked. 0 turns it off (ADR 0013 Decision 5)")
     ("threads", po::value<int>()->default_value(0), "solver threads; 0 uses 1")
   ;
   // clang-format on
@@ -1368,6 +1445,11 @@ auto adjust(const std::vector<std::string>& argv) -> int
   }
   const auto threads = args["threads"].as<int>();
   const auto divergencePx = args["divergence-px"].as<double>();
+  const auto tiltMaxDeg = args["tilt-max-deg"].as<double>();
+  if (tiltMaxDeg < 0.0) {
+    std::cerr << "ERROR: --tilt-max-deg is an angle >= 0; 0 turns it off\n";
+    return BAD_ARG;
+  }
   const auto tieMaxPx = args["tie-max-px"].as<double>();
   const auto tieFinalPx = args["tie-final-px"].as<double>();
   if (not(tieFinalPx > 0.0 and tieMaxPx >= tieFinalPx)) {
@@ -1680,6 +1762,61 @@ auto adjust(const std::vector<std::string>& argv) -> int
   }
   report << ",\n";
 
+  // --- tilt outliers (Decision 5) -----------------------------------------
+  // The flat curve is also the measurement that says the set is near-nadir.
+  // There, a view's tilt trades against its position: tilting it and sliding
+  // it sideways move its image almost alike, so a view with few anchors and
+  // thin overlaps can end tilted far from its neighbors at nearly no cost, and
+  // its texture is foreshortened by the cosine of the error. PHerc118 Cr08
+  // 0800-40-b x04y01 (56 anchors) went from 9.6 to 22 degrees in the joint
+  // solve while every other view sat near 2; the overlap QA measured its pairs
+  // at 0.7-4.3 px of shift, because a foreshortening is not a shift. Its
+  // mesh-only pose is no refuge -- the same crop's divergence gate emitted
+  // mesh-only views at 10-19 degrees. So an outlier is re-solved with its axis
+  // held at the set's median, which the degeneracy says costs almost nothing
+  // where the median is right, and the rest of the set re-solves around it
+  // with K held as emitted.
+  const bool checkTilt = trustK and not observable and tiltMaxDeg > 0.0 and
+                         views.size() >= 3;
+  std::vector<double> tiltFree(views.size(),
+                               std::numeric_limits<double>::quiet_NaN());
+  std::vector<double> tiltFinal = tiltFree;
+  std::vector<std::size_t> tiltHeld;
+  Eigen::Vector3d medianAxis = Eigen::Vector3d::UnitZ();
+  if (checkTilt) {
+    medianAxis = MedianAxis(chosen.poses);
+    for (std::size_t i = 0; i < views.size(); ++i) {
+      tiltFree[i] = AngleDeg(OpticalAxis(chosen.poses[i]), medianAxis);
+      if (tiltFree[i] > tiltMaxDeg) {
+        tiltHeld.push_back(i);
+      }
+    }
+    if (not tiltHeld.empty()) {
+      const auto again = Solve(views, tracks, chosen, {0, 1, 2, 3, 4, 5},
+                               threads, tiltHeld, medianAxis);
+      if (again.summary.IsSolutionUsable()) {
+        chosen.poses = again.poses;
+        chosen.ties = again.ties;
+      } else {
+        std::cout << "WARNING: the solve holding the tilt outliers did not "
+                     "converge; they are emitted as the joint solve left "
+                     "them\n";
+        tiltHeld.clear();
+      }
+    }
+    for (std::size_t i = 0; i < views.size(); ++i) {
+      tiltFinal[i] = AngleDeg(OpticalAxis(chosen.poses[i]), medianAxis);
+    }
+  }
+  report << "  \"tilt\": {\"checked\": " << (checkTilt ? "true" : "false")
+         << ", \"max_deg\": " << number(tiltMaxDeg);
+  if (checkTilt) {
+    report << ", \"median_axis\": [" << number(medianAxis[0]) << ", "
+           << number(medianAxis[1]) << ", " << number(medianAxis[2])
+           << "], \"held\": " << tiltHeld.size();
+  }
+  report << "},\n";
+
   // --- per-view divergence (Decision 5), and emit -------------------------
   const auto adjusted = MakeK3(emitK, width, height);
   report << "  \"views\": [\n";
@@ -1694,7 +1831,12 @@ auto adjust(const std::vector<std::string>& argv) -> int
       const auto shift = (jointPose.center() - v.meshPose.center()).norm();
       const Eigen::AngleAxisd turn(jointPose.rotation() *
                                    v.meshPose.rotation().transpose());
-      const bool isDivergent = trustK and jointRms > meshRms + divergencePx;
+      const bool isHeld = std::find(tiltHeld.begin(), tiltHeld.end(), i) !=
+                          tiltHeld.end();
+      // A held view's anchors fit worse by construction; that is the price of
+      // the tilt, not movement, so the gate does not see it.
+      const bool isDivergent =
+          trustK and not isHeld and jointRms > meshRms + divergencePx;
       divergent += isDivergent;
       const bool meshOnly = isDivergent or not trustK;
       if (meshOnly) {
@@ -1711,8 +1853,13 @@ auto adjust(const std::vector<std::string>& argv) -> int
              << ", \"center_shift\": " << number(shift)
              << ", \"rotation_deg\": "
              << number(turn.angle() * 180.0 / M_PI)
-             << ", \"divergent\": " << (isDivergent ? "true" : "false")
-             << ", \"emitted\": "
+             << ", \"divergent\": " << (isDivergent ? "true" : "false");
+      if (checkTilt) {
+        report << ", \"tilt_free_deg\": " << number(tiltFree[i])
+               << ", \"tilt_deg\": " << number(tiltFinal[i])
+               << ", \"tilt_held\": " << (isHeld ? "true" : "false");
+      }
+      report << ", \"emitted\": "
              << (meshOnly ? "\"mesh-only\"" : "\"joint\"") << "}"
              << (i + 1 < views.size() ? "," : "") << "\n";
     }
@@ -1759,6 +1906,16 @@ auto adjust(const std::vector<std::string>& argv) -> int
   } catch (const std::exception& e) {
     std::cerr << "ERROR: " << e.what() << "\n";
     return IO_ERROR;
+  }
+  if (not tiltHeld.empty()) {
+    std::cout << "WARNING: " << tiltHeld.size() << " of " << views.size()
+              << " views ended more than " << tiltMaxDeg
+              << " degrees from the set's median optical axis and were "
+                 "re-solved with it held there:";
+    for (const auto i : tiltHeld) {
+      std::cout << " " << views[i].filename << " (" << tiltFree[i] << ")";
+    }
+    std::cout << ". Look at their QA renders (ADR 0013 Decision 5)\n";
   }
   if (divergent > 0) {
     std::cout << "WARNING: " << divergent << " of " << views.size()
@@ -2129,6 +2286,7 @@ auto qa(const std::vector<std::string>& argv) -> int
     ("overhead-image", po::value<std::string>(), "the overhead image to compare against; with --overhead-calibration")
     ("reference-mesh", po::value<std::string>(), "the IR reference mesh, for the circular comparison: reported, never graded")
     ("report", po::value<std::string>(), "write the JSON report here")
+    ("tilt-max-deg", po::value<double>(), "grade each view's angle from the set's median optical axis: past this it fails. For a near-nadir set only; unset, the angles are reported and not graded, since a set tilted on purpose would fail (ADR 0013 Decision 5)")
     ("threads", po::value<int>()->default_value(0), "renderer and QA threads; 0 uses all")
   ;
   // clang-format on
@@ -2146,6 +2304,14 @@ auto qa(const std::vector<std::string>& argv) -> int
   if (not requireFiles(args, {"calibration", "mesh", "overhead-calibration",
                               "overhead-image", "reference-mesh"})) {
     return IO_ERROR;
+  }
+  const std::optional<double> tiltMaxDeg =
+      args.count("tilt-max-deg")
+          ? std::optional<double>(args["tilt-max-deg"].as<double>())
+          : std::nullopt;
+  if (tiltMaxDeg and not(*tiltMaxDeg > 0.0)) {
+    std::cerr << "ERROR: --tilt-max-deg is an angle > 0\n";
+    return BAD_ARG;
   }
   const auto threads = static_cast<std::size_t>(args["threads"].as<int>());
   if (threads > 0) {
@@ -2246,6 +2412,36 @@ auto qa(const std::vector<std::string>& argv) -> int
     return IO_ERROR;
   }
 
+  // Each view's angle from the set's median optical axis. A foreshortened
+  // view -- one tilted away from its neighbors -- moves its overlaps' tiles
+  // apart by an amount that grows across the overlap, and the median shift
+  // the pairs grade can stay small while it does (ADR 0013 Decision 5).
+  std::vector<double> tilts;
+  if (views.size() >= 3) {
+    std::vector<Eigen::Vector3d> axes;
+    for (const auto& v : views) {
+      axes.push_back(v.camera.R.row(2).transpose().normalized());
+    }
+    Eigen::Vector3d median;
+    for (int c = 0; c < 3; ++c) {
+      std::vector<double> component;
+      for (const auto& a : axes) {
+        component.push_back(a[c]);
+      }
+      std::nth_element(component.begin(),
+                       component.begin() + component.size() / 2,
+                       component.end());
+      median[c] = component[component.size() / 2];
+    }
+    median.normalize();
+    for (const auto& a : axes) {
+      tilts.push_back(AngleDeg(a, median));
+    }
+  }
+  const auto tiltGrade = [&](const double deg) -> std::string {
+    return deg > *tiltMaxDeg ? "fail" : "pass";
+  };
+
   // The worst graded result, which is what a caller acts on.
   std::string worst = "pass";
   const auto rank = [](const std::string& g) {
@@ -2258,16 +2454,30 @@ auto qa(const std::vector<std::string>& argv) -> int
       }
     }
   }
+  if (tiltMaxDeg) {
+    for (std::size_t i = 0; i < tilts.size(); ++i) {
+      std::cout << "  " << views[i].label << ": " << tilts[i]
+                << " degrees from the set's median axis ("
+                << tiltGrade(tilts[i]) << ")\n";
+      if (rank(tiltGrade(tilts[i])) > rank(worst)) {
+        worst = tiltGrade(tilts[i]);
+      }
+    }
+  }
 
   std::ofstream f(args["report"].as<std::string>());
   f << "{\n  \"tool\": \"pgs-localize-joint qa\",\n"
     << "  \"thresholds_px\": {\"review\": " << number(kQaReviewPx)
     << ", \"fail\": " << number(kQaFailPx)
     << ", \"min_tiles\": " << kQaMinTiles << ", \"provisional\": true},\n"
+    << "  \"tilt_max_deg\": "
+    << (tiltMaxDeg ? number(*tiltMaxDeg) : std::string("null")) << ",\n"
     << "  \"notes\": " << quote(
          "Shifts are in the target view's pixels. The graded 'shift_px' is "
          "the length of the tiles' median shift vector -- coherent "
          "misregistration; 'spread_*' is how noisy the tiles were. "
+         "'tilt' is each view's angle from the set's median optical axis, "
+         "graded only against tilt_max_deg. "
          "'pairs' compares hand-held "
          "views with each other and is independent of the overhead. "
          "'overhead' is partly independent: the overhead was solved "
@@ -2288,6 +2498,15 @@ auto qa(const std::vector<std::string>& argv) -> int
   f << "\n  ],\n  \"circular\": [";
   for (std::size_t i = 0; i < circular.size(); ++i) {
     f << (i ? ",\n    " : "\n    ") << ShiftJson(circular[i], false);
+  }
+  f << "\n  ],\n  \"tilt\": [";
+  for (std::size_t i = 0; i < tilts.size(); ++i) {
+    f << (i ? ",\n    " : "\n    ") << "{\"view\": " << quote(views[i].label)
+      << ", \"deg\": " << number(tilts[i]);
+    if (tiltMaxDeg) {
+      f << ", \"grade\": " << quote(tiltGrade(tilts[i]));
+    }
+    f << "}";
   }
   f << "\n  ],\n  \"worst\": " << quote(worst) << "\n}\n";
   if (not f) {

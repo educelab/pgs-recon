@@ -397,6 +397,42 @@ PHerc118 with `--divergence-px 1000`. A check that could detect movement would
 look for what only movement leaves: a cluster of anchor residuals under the
 joint pose that point the same way, inside a region whose tie points fit.
 
+*Tilt outliers.* With the gate off, PHerc118 Cr08 0800-40-b came out with
+pair QA at 70 pass / 17 review / 2 fail, against 51 / 22 / 16 with it on, yet
+its combined texture was visibly warped. One view did it: x04y01 (56 anchors,
+overlaps of 0.14-0.39) ended the joint solve with its optical axis 22 degrees
+from the set's median. The next were x05y01 at 5.5 and x05y02 at 3.5, both
+also weakly anchored (19 and 41), and the rest within 1.7. Its mesh-only
+pose, which the gate had emitted the run before, was at 9.6. The pairs it
+belongs to graded 0.7, 2.6 and 4.3 px: a view tilted that far is foreshortened
+by about 7.5% along one axis, which spreads its overlaps' tile shifts across
+the overlap rather than moving them together, and the median shift QA grades
+stays small.
+
+The cause is the degeneracy the flat focal curve already measures. On a
+near-nadir set, tilting a view and sliding it sideways move its image almost
+alike, so a view with few anchors and thin overlaps can end tilted far from
+its neighbors at nearly no cost. The mesh-only pose is no refuge: in the run
+with the gate on, the mesh-only views it emitted sat at 10.5, 17.5 and 19.3
+degrees.
+
+Across the joint solves of 70 PHerc118 crops (every `joint/sfm_data.json` in
+the ECC runs), the views lie within 2.6 degrees of their set's median axis,
+with the median view at 0.3-1.2; past that they are few and far apart, at 3.2
+to 22 degrees. So, when the focal curve is flat, `adjust` measures each view's
+angle from the set's median optical axis and re-solves any past
+`--tilt-max-deg` (default 3) with its axis held at the median, K held as
+emitted, and every other pose and tie point free to settle around it. That is
+cheap where the median is right, which is what the degeneracy means. Such a
+view is emitted at that pose and is exempt from the divergence gate: holding
+its tilt is what makes its anchors fit worse. A set whose focal the curve
+determines was tilted on purpose (this Decision's own advice), so it is never
+checked. QA reports every view's angle from the median and, when `adjust`
+checked, fails one past the same threshold, so a view the check could not
+hold, or a mesh-only view emitted at a bad tilt, still shows. The 3 degrees is
+provisional, set between the two clusters above; the view it held on Cr08 has
+not yet been measured against a ground truth.
+
 ### 6. QA: what is independent and what is circular
 
 Agreement with the IR940 texture is **circular** -- that texture is what the
@@ -416,6 +452,7 @@ The checks that gate:
 | Overlap consistency: two overlapping views projected onto the mesh and compared, IR against IR | Misregistration as doubling. Independent of the overhead entirely. |
 | Per-view divergence, mesh-only vs joint (Decision 5) | A violated no-movement assumption. In practice, at the default threshold, it fires on the correction rather than on movement, and makes registration worse (Decision 5, Cr02 and Cr06) |
 | Focal cost curve (Decision 4) | An undetermined K |
+| Per-view angle from the set's median optical axis, on a near-nadir set (Decision 5) | A view tilted away from its neighbors: a foreshortening the pairs' median shift does not see |
 | Hand-held and overhead 940 projected onto the mesh and compared | Disagreement between two separate solves. Not an error in the mesh they share. |
 | `--qa-render` overlay per view | Frame errors, which ADR 0011 showed are invisible to every residual |
 

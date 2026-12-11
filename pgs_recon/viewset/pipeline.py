@@ -53,6 +53,7 @@ class Options(NamedTuple):
     fix_intrinsic: bool = False     # hold K at ``camera`` (board-calibrated)
     focal_sweep: Optional[str] = None
     divergence_px: Optional[float] = None  # adjust's gate; None: its default
+    tilt_max_deg: Optional[float] = None   # adjust's tilt check; None: default
     mask: Optional[Path] = None     # query pixels never to match (sample square)
     vignette_mask: bool = False     # vote a vignette mask per lens setup
     threads: Optional[int] = None
@@ -947,6 +948,8 @@ def adjust_views(stems: Sequence[str], tie_scenes: Sequence[Path],
         # Only when given, so a run made before the option existed, resumed
         # without it, is still current.
         inputs['options']['divergence_px'] = opts.divergence_px
+    if opts.tilt_max_deg is not None:
+        inputs['options']['tilt_max_deg'] = opts.tilt_max_deg
     for s in stems:
         inputs[f'calibration:{s}'] = manifest.fingerprint(
             layout.view_calibration(output, s))
@@ -970,6 +973,7 @@ def adjust_views(stems: Sequence[str], tie_scenes: Sequence[Path],
         manifest.write(meta_path, meta)
         raise
     meta['joint']['status'] = 'done'
+    _log_tilt_held(layout.joint_report(output))
     # Every deliverable calibration was just rewritten; texture_views sees that
     # through each one's fingerprint, so no texture needs invalidating here.
     manifest.write(meta_path, meta)
@@ -988,7 +992,32 @@ def _run_adjust(stems: Sequence[str], tie_scenes: Sequence[Path],
         tie_scenes=list(tie_scenes),
         camera=camera, fix_intrinsic=opts.fix_intrinsic,
         focal_sweep=opts.focal_sweep, divergence_px=opts.divergence_px,
-        threads=opts.threads)
+        tilt_max_deg=opts.tilt_max_deg, threads=opts.threads)
+
+
+def _log_tilt_held(report_path: Path) -> None:
+    """Name the views adjust re-solved with their tilt held (Decision 5)."""
+    if not report_path.is_file():
+        return
+    report = json.loads(report_path.read_text())
+    held = [f'{Path(v["image"]).name} ({v["tilt_free_deg"]:.1f} deg)'
+            for v in report.get('views', []) if v.get('tilt_held')]
+    if held:
+        logger.warning(f'joint adjustment: {len(held)} view(s) ended more '
+                       f'than {report["tilt"]["max_deg"]} degrees from the '
+                       f'set\'s median optical axis and were re-solved with '
+                       f'it held there; look at their QA renders: '
+                       + ', '.join(held))
+
+
+def _qa_tilt_max_deg(output: Path) -> Optional[float]:
+    """The tilt QA grades against: adjust's threshold, when adjust checked --
+    that is, when the set is near-nadir. ``None`` reports tilt ungraded."""
+    path = layout.joint_report(output)
+    if not path.is_file():
+        return None
+    tilt = json.loads(path.read_text()).get('tilt') or {}
+    return tilt.get('max_deg') if tilt.get('checked') else None
 
 
 # --- Phase 5: QA (Decision 6) -------------------------------------------------
@@ -1012,6 +1041,11 @@ def qa_views(plate: PlateInputs, strategy: Strategy, reference: Path,
         layout.view_adjusted_calibration(output, s)) for s in stems}
     inputs['mesh'] = manifest.fingerprint(plate.mesh)
     inputs['reference'] = manifest.fingerprint(reference)
+    tilt_max_deg = _qa_tilt_max_deg(output)
+    if tilt_max_deg is not None:
+        # Only when graded, so a run made before the check, resumed, stays
+        # current.
+        inputs['tilt_max_deg'] = tilt_max_deg
     graded = (plate.overhead if strategy.prior is Prior.OVERHEAD else None)
     report_path = layout.qa_report(output)
     reason = manifest.stale_reason(meta.get('qa'), inputs)
@@ -1024,7 +1058,8 @@ def qa_views(plate: PlateInputs, strategy: Strategy, reference: Path,
                  plate.mesh, report_path,
                  overhead_calibration=graded.calibration if graded else None,
                  overhead_image=graded.image if graded else None,
-                 reference_mesh=reference, threads=opts.threads)
+                 reference_mesh=reference, tilt_max_deg=tilt_max_deg,
+                 threads=opts.threads)
         meta['qa'] = {'inputs': inputs, 'status': 'done'}
         manifest.write(meta_path, meta)
 
@@ -1037,6 +1072,10 @@ def qa_views(plate: PlateInputs, strategy: Strategy, reference: Path,
                f'({s["grade"]})'
                for s in report['pairs'] + report['overhead']
                if s['grade'] in ('review', 'fail')]
+    flagged += [f'{t["view"]}: {t["deg"]:.1f} deg from the set\'s median '
+                f'axis ({t["grade"]})'
+                for t in report.get('tilt', [])
+                if t.get('grade') in ('review', 'fail')]
     if report['worst'] == 'fail':
         logger.error(summary + '; look at the QA renders before using: '
                      + '; '.join(flagged))

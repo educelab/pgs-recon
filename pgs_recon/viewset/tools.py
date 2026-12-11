@@ -150,6 +150,7 @@ def adjust(calibrations: Sequence[Path], correspondences: Sequence[Path],
            tie_scenes: Sequence[Path] = (), camera: Optional[Path] = None,
            fix_intrinsic: bool = False, focal_sweep: Optional[str] = None,
            divergence_px: Optional[float] = None,
+           tilt_max_deg: Optional[float] = None,
            threads: Optional[int] = None) -> None:
     """Jointly adjust every localized view under one shared intrinsic.
 
@@ -172,7 +173,10 @@ def adjust(calibrations: Sequence[Path], correspondences: Sequence[Path],
 
     ``divergence_px`` is how much worse a view's anchors may reproject under
     the joint solve than under its own before it is emitted mesh-only
-    (Decision 5).
+    (Decision 5). ``tilt_max_deg`` is how far a view of a near-nadir set may
+    end from the set's median optical axis before it is re-solved with its axis
+    held there; ``0`` turns the check off, and ``None`` leaves the binary's
+    default.
     """
     counts = {len(calibrations), len(correspondences), len(output_calibrations)}
     if len(counts) != 1:
@@ -190,6 +194,7 @@ def adjust(calibrations: Sequence[Path], correspondences: Sequence[Path],
                 '--output-camera', output_camera, '--report', report]
     command += _optional(('--camera', camera), ('--focal-sweep', focal_sweep),
                          ('--divergence-px', divergence_px),
+                         ('--tilt-max-deg', tilt_max_deg),
                          ('--threads', threads))
     if fix_intrinsic:
         command.append('--fix-intrinsic')
@@ -200,6 +205,7 @@ def qa(calibrations: Sequence[Path], mesh: Path, report: Path,
        overhead_calibration: Optional[Path] = None,
        overhead_image: Optional[Path] = None,
        reference_mesh: Optional[Path] = None,
+       tilt_max_deg: Optional[float] = None,
        threads: Optional[int] = None) -> None:
     """Measure each view's residual misregistration (ADR 0013 Decision 6).
 
@@ -209,6 +215,8 @@ def qa(calibrations: Sequence[Path], mesh: Path, report: Path,
     the overhead; ``overhead`` compares each with the overhead image -- partly
     independent, since both rest on ``mesh``; ``circular`` compares each with
     ``reference_mesh``, the texture it was registered to, and is never graded.
+    ``tilt`` gives each view's angle from the set's median optical axis,
+    graded against ``tilt_max_deg`` when given -- for a near-nadir set only.
     """
     command = [resolve_exe(BINARY), 'qa']
     for cal in calibrations:
@@ -217,5 +225,6 @@ def qa(calibrations: Sequence[Path], mesh: Path, report: Path,
     command += _optional(('--overhead-calibration', overhead_calibration),
                          ('--overhead-image', overhead_image),
                          ('--reference-mesh', reference_mesh),
+                         ('--tilt-max-deg', tilt_max_deg),
                          ('--threads', threads))
     run(command)

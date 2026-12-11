@@ -101,6 +101,18 @@ def _parser() -> configargparse.ArgumentParser:
                             'mesh-only poses it keeps are the misregistered '
                             'ones. A large value such as 1000 turns it off. '
                             'See ADR 0013 Decision 5.')
+    solve.add_argument('--tilt-max-deg', type=float, default=None,
+                       metavar='deg',
+                       help='When the views do not determine the focal (a '
+                            'near-nadir set), how far a view\'s optical axis '
+                            'may end from the set\'s median before it is '
+                            're-solved with its axis held there, and QA fails '
+                            'it. Default: pgs-localize-joint\'s (3). A view '
+                            'with few anchors can tilt far from its neighbors '
+                            'at almost no cost, foreshortening its texture; '
+                            'PHerc 118 Cr08 0800-40-b x04y01 ended at 22 '
+                            'degrees. 0 turns the check off. See ADR 0013 '
+                            'Decision 5.')
     solve.add_argument('--mask', default=None,
                        help='Image whose zero pixels are never matched (the '
                             'sample square).')
@@ -221,6 +233,7 @@ def _main():
         fix_intrinsic=args.fix_intrinsic,
         focal_sweep=args.focal_sweep,
         divergence_px=args.divergence_px,
+        tilt_max_deg=args.tilt_max_deg,
         mask=Path(args.mask) if args.mask else None,
         vignette_mask=args.vignette_mask,
         threads=args.threads,

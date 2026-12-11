@@ -486,6 +486,10 @@ class TestAdjust(_AdjustFixture):
         self.assertTrue(report['focal_curve']['observable'])
         self.assertEqual(report['divergent'], 0)
         self.assertEqual(report['ties']['used'], 0)
+        # Tilted on purpose, which is what made the focal observable: the tilt
+        # check is for near-nadir sets and does not run.
+        self.assertFalse(report['tilt']['checked'])
+        self.assertNotIn('tilt_held', report['views'][0])
         # Every view ends nearer the truth than its mesh-only solve, which had
         # the wrong K to work with.
         for i, view in enumerate(self.views):
@@ -547,6 +551,29 @@ class TestAdjustUntilted(_AdjustFixture):
         for i, view in enumerate(report['views']):
             self.assertEqual(view['emitted'], 'joint', f'view {i}')
             self.assertLess(view['center_shift'], 1.0, f'view {i}')
+        # Near-nadir, so the tilt check runs, and nothing is far enough off
+        # the set's median axis for it to hold.
+        self.assertTrue(report['tilt']['checked'])
+        self.assertEqual(report['tilt']['held'], 0)
+        for i, view in enumerate(report['views']):
+            self.assertLess(view['tilt_deg'], 3.0, f'view {i}')
+
+    def test_a_tilt_outlier_is_held_at_the_median_axis(self):
+        # The views agree to within noise, so a threshold below it makes
+        # outliers of them: what is tested is what holding does.
+        report = self.adjust('tilt', '--tilt-max-deg', 1e-4)
+        held = [v for v in report['views'] if v['tilt_held']]
+        self.assertGreater(len(held), 0)
+        self.assertEqual(report['tilt']['held'], len(held))
+        for view in held:
+            self.assertGreater(view['tilt_free_deg'], 1e-4)
+            # Held, not pinned: a few hundredths of a degree against a
+            # 3 degree threshold.
+            self.assertLess(view['tilt_deg'], 0.05)
+            self.assertEqual(view['emitted'], 'joint')
+            self.assertFalse(view['divergent'])
+            # Holding the axis does not cost the view its fit.
+            self.assertLess(view['joint_rms_px'], 1.0)
 
     def test_a_far_starting_focal_keeps_the_ties(self):
         # The views were solved at 1680. Held at three times that, a pose taken
